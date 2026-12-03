@@ -1,0 +1,19 @@
+# Single-person poses: OpenPose images in input/comic_poses/single/<id>.png (made by pipeline/poses.py --library).
+# tags = what the character render prompt gets for that pose (same as the dataset generator uses).
+standing_front:         "standing, arms at sides"
+standing_three_quarter: "standing, arms at sides"
+walking:                "walking"
+hands_on_hips:          "standing, hands on own hips"
+arms_crossed:           "standing, crossed arms"
+hands_in_pockets:       "standing, hands in pockets"
+waving:                 "standing, waving, raised hand"
+sitting:                "sitting, on chair"
+standing_back:          "standing, from behind"
+standing_side:          "standing, from side"
+walking_away:           "walking, from behind, walking away"
+# mirrored versions (face image-right); the originals of turned poses face image-left
+standing_three_quarter_right: "standing, arms at sides"
+standing_side_right:          "standing, from side"
+hands_in_pockets_right:       "standing, hands in pockets"
+arms_crossed_right:           "standing, crossed arms"
+walking_right:                "walking"

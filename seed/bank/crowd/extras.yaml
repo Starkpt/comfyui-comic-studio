@@ -1,0 +1,41 @@
+# Extras bank for the crowd module: generic background people. Each crowd style mixes these lists; every group of
+# figures gets one random combination (gender + age + build + hair + outfit), so a crowd has varied looks without
+# named characters. Add styles or entries freely; tags are Danbooru-style for the Illustrious checkpoint.
+common:
+  genders:
+    - { tag: "1boy, male", weight: 1 }
+    - { tag: "1girl, female", weight: 1 }
+  ages: ["young adult", "adult", "adult", "middle-aged", "mature"]
+  builds: ["slim", "average build", "average build", "stocky", "tall"]
+  # one main color per look group (goes in front of the outfit), so neighbours don't all end up the same color
+  colors: ["red", "navy blue", "white", "grey", "beige", "olive green", "light blue", "brown", "black", "yellow", "pink", "dark green"]
+  hair:
+    male: ["short black hair", "short brown hair", "buzz cut", "messy dark hair", "short grey hair", "brown hair, side part"]
+    female: ["long black hair", "brown hair, ponytail", "short bob, black hair", "long brown hair", "blonde hair, bun", "dark hair, braid"]
+
+styles:
+  street_casual:
+    name: "Street (casual)"
+    scene: "people walking in the street, casual clothes"
+    outfits:
+      male: ["grey hoodie, jeans, sneakers", "black jacket, white t-shirt, dark pants", "plaid shirt, chinos", "denim jacket, black jeans"]
+      female: ["white blouse, jeans, sneakers", "beige coat, black pants", "striped shirt, long skirt", "cardigan, dress"]
+  office:
+    name: "Office workers"
+    scene: "office workers, business clothes"
+    outfits:
+      male: ["dark grey suit, white shirt, necktie", "navy suit, light blue shirt", "white shirt, black slacks, lanyard", "blazer, chinos"]
+      female: ["black blazer, pencil skirt, blouse", "grey suit, white blouse", "white blouse, black slacks, lanyard", "navy dress, cardigan"]
+  students:
+    name: "Students (uniform)"
+    scene: "high school students, school uniform"
+    ages: ["teenage", "teenage", "teenage"]
+    outfits:
+      male: ["gakuran, black school uniform", "white shirt, school uniform pants, loose necktie", "school blazer, grey pants"]
+      female: ["sailor school uniform, pleated skirt", "school blazer, plaid skirt", "white shirt, school uniform skirt, ribbon"]
+  apartment_residents:
+    name: "Residents (home clothes)"
+    scene: "residents, relaxed casual clothes"
+    outfits:
+      male: ["t-shirt, sweatpants", "hoodie, shorts", "polo shirt, jeans"]
+      female: ["oversized t-shirt, leggings", "knit sweater, long skirt", "hoodie, jeans"]

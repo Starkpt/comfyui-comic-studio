@@ -1,0 +1,2262 @@
+// Comic Studio, M1: shell + scene scale. Coordinates are in plate pixels; the view maps them to the screen.
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const LS = {                                   // remembered UI state (never required: private windows may block it)
+    get: (k, d) => { try { const v = localStorage.getItem("comicStudio." + k); return v === null ? d : v; } catch (e) { return d; } },
+    set: (k, v) => { try { localStorage.setItem("comicStudio." + k, v); } catch (e) { /* ignore */ } },
+  };
+  const esc = (t) => String(t == null ? "" : t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  // right-side sections: collapsible (state remembered), content wrapped so each section scrolls on its own
+  document.querySelectorAll("#panels section").forEach((sec) => {
+    const h = sec.querySelector("h3"), body = document.createElement("div"), key = "fold." + h.firstChild.textContent.trim();
+    body.className = "sbody";
+    while (h.nextSibling) body.appendChild(h.nextSibling);
+    sec.appendChild(body);
+    if (LS.get(key) === "1") sec.classList.add("collapsed");
+    h.title = "Click to collapse / expand";
+    h.onclick = (e) => { if (e.target.closest("button")) return; LS.set(key, sec.classList.toggle("collapsed") ? "1" : "0"); layoutSide(); };
+  });
+  // headings inside Properties (Fix an area, Floor, Focal points, Pair...): each folds what follows it, remembered by name
+  function foldSubs() {
+    const box = $("props");
+    for (const h of [...box.querySelectorAll(":scope > h3, :scope > .kvwrap > h3")]) {
+      if (h.parentElement.classList.contains("sub")) continue;
+      const sub = document.createElement("div"), body = document.createElement("div"), key = "fold.sub." + h.textContent.replace(/\(.*\)/, "").trim();
+      sub.className = "sub"; body.className = "subbody";
+      h.parentNode.insertBefore(sub, h);
+      while (h.nextSibling && h.nextSibling.tagName !== "H3") body.appendChild(h.nextSibling);
+      sub.appendChild(h); sub.appendChild(body);
+      if (LS.get(key) === "1") sub.classList.add("folded");
+      h.title = "Click to collapse / expand";
+      h.onclick = () => LS.set(key, sub.classList.toggle("folded") ? "1" : "0");
+    }
+  }
+  new MutationObserver(foldSubs).observe($("props"), { childList: true });
+  { // floating character palette (shown with the Place tool)
+    const pal = $("charPal"), h = pal.querySelector("h3");
+    if (LS.get("fold.palette") === "1") pal.classList.add("collapsed");
+    h.title = "Click to collapse / expand";
+    h.onclick = () => LS.set("fold.palette", pal.classList.toggle("collapsed") ? "1" : "0");
+  }
+  // Layers / Properties split (dragged with the grip, at least 200 px per open section); width: sidebar.js
+  function layoutSide() {
+    const side = $("panels"), a = $("secLayers"), b = $("secProps");
+    const both = !a.classList.contains("collapsed") && !b.classList.contains("collapsed");
+    $("secGrip").style.display = both ? "" : "none";
+    a.classList.toggle("fill", b.classList.contains("collapsed"));
+    const total = side.clientHeight, want = +LS.get("layersH", 0) || Math.round(total * 0.45);
+    a.style.height = both ? Math.max(200, Math.min(total - 200, want)) + "px" : "";
+  }
+  function grip(el, onMove) {
+    el.addEventListener("mousedown", (e) => {
+      e.preventDefault(); document.body.classList.add("dragging");
+      const up = () => { document.body.classList.remove("dragging"); window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", up); resize(); };
+      window.addEventListener("mousemove", onMove); window.addEventListener("mouseup", up);
+    });
+  }
+  grip($("secGrip"), (e) => { LS.set("layersH", Math.round(e.clientY - $("secLayers").getBoundingClientRect().top)); layoutSide(); });
+  const cv = $("canvas"), ctx = cv.getContext("2d");
+
+  const S = {
+    bank: null, loc: null, scale: null, plate: null,
+    view: { z: 1, x: 0, y: 0 },
+    layers: [],                 // [{id, type:'plate'|'character', ...}]  index 0 = bottom
+    sel: null, tool: "move", pick: null,
+    autoDepth: true, mouse: null, drag: null, spaceDown: false, dpi: 300,
+    brush: 40, erase: false,          // inpaint brush (screen px at 100%), eraser toggle
+  };
+  let uid = 1;
+
+  // ---------- helpers ----------
+  const api = (p) => fetch(p).then((r) => { if (!r.ok) throw new Error(`${p}: ${r.status}`); return r.json(); });
+  const status = (t) => ($("status").textContent = t || "");
+  const hint = (t) => ($("hint").textContent = t || "");
+  const colorOf = (id) => { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 60% 58%)`; };
+  function bodyPx(y) {                       // ref-height person at floor line y (same as nodes/ComfyUI-ComicBank/pipeline/floor.py body_px)
+    const m = S.scale; if (!m) return 0;
+    const cam = m.camera;
+    if (!cam || m.horizon_y == null) return Math.max(0, m.a * y + m.c);
+    const H = m.height, cy = H / 2, f = cy / Math.tan((cam.fov_deg || 50) * Math.PI / 360);
+    const tilt = Math.atan((cy - m.horizon_y) / f), alpha = Math.atan((y - cy) / f) + tilt;
+    if (alpha <= 1e-4) return 0;
+    const d = cam.height_m / Math.tan(alpha), head = Math.atan2(cam.height_m - m.reference_height_m, d) - tilt;
+    if (head <= -Math.PI / 2 + 1e-3) return 0;
+    return Math.max(0, y - (cy + f * Math.tan(head)));
+  }
+  const CAMS = [["0.3", "Worm's-eye (0.3 m)"], ["0.9", "Low (0.9 m)"], ["1.6", "Eye level (1.6 m)"], ["3.5", "High (3.5 m)"],
+    ["8", "Very high (8 m)"], ["25", "Bird's-eye (25 m)"]];
+  const refH = () => (S.scale ? S.scale.reference_height_m : 1.7);
+  const charOf = (id) => S.bank.characters.find((c) => c.id === id) || (S.creatures || []).find((c) => c.id === id);
+  async function loadCreatures() {           // Library > Creatures, placeable like characters (size = real size in m)
+    const list = await api("/comic/api/assets?kind=creature").catch(() => []);
+    S.creatures = list.map((a) => ({ id: "cr:" + a.id, aid: a.id, name: a.name, creature: true, outfits: [],
+      preview: a.preview ? `/comic/api/asset_file/creature/${a.id}/refs/${a.preview}` : "", height_m: null }));
+    await Promise.all(S.creatures.map(async (c) => {
+      try { const f = await api(`/comic/api/asset/creature/${c.aid}`); c.height_m = f.size_m || null; } catch (e) { /* ignore */ }
+    }));
+  }
+  function onFloor(x, y) {                       // point in the location's walkable floor polygon (no floor = anywhere)
+    const P = S.scale && S.scale.floor; if (!P || P.length < 3) return true;
+    let inside = false;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      const [xi, yi] = P[i], [xj, yj] = P[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  const toScreen = (x, y) => [x * S.view.z + S.view.x, y * S.view.z + S.view.y];
+  const toPlate = (sx, sy) => [(sx - S.view.x) / S.view.z, (sy - S.view.y) / S.view.z];
+  // ---------- projects (M5) ----------
+  let saveTimer = null, saving = null;
+  const curPanel = () => S.project && S.project.panels.find((p) => p.id === S.panelId);
+  const serialLayers = () => S.layers.filter((l) => l.type !== "plate").map((l) => {
+    const { img, job, mask, _tint, maskUsed, fixJob, err, preview, _pkey, ...keep } = l; return keep; });
+  function storePanel() { const p = curPanel(); if (p && S.loc && !S.loading) { p.loc = { ...S.loc }; p.layers = serialLayers(); } }
+  const setSaved = (t) => { const el = $("saved"); if (el) el.textContent = t; };
+  // ---------- undo / redo ----------
+  const H = { undo: [], redo: [], max: 100 };
+  const snapshot = () => JSON.stringify({ panels: S.project.panels, pages: S.project.pages || [] });
+  function pushHistory() {
+    const snap = snapshot();
+    if (H.undo[H.undo.length - 1] === snap) return;
+    H.undo.push(snap); if (H.undo.length > H.max) H.undo.shift();
+    H.redo = []; updateUndoUi();
+  }
+  function resetHistory() { H.undo = [snapshot()]; H.redo = []; updateUndoUi(); }
+  const busy = () => S.layers.some((l) => l.job || l.fixJob) || (document.getElementById("makePanel") || {}).disabled;
+  function updateUndoUi() {
+    const u = $("undo"), r = $("redo"); if (!u) return;
+    u.disabled = H.undo.length < 2; r.disabled = !H.redo.length;
+  }
+  async function restore(snap) {
+    const dd = JSON.parse(snap);
+    S.project.panels = dd.panels; S.project.pages = dd.pages;
+    if (!S.project.panels.find((x) => x.id === S.panelId)) S.panelId = S.project.panels[0].id;
+    const keepSel = S.sel, keepPsel = S.psel;
+    S.loading = true;                                         // openPanel must not store the old canvas over the restored state
+    await openPanel(S.panelId);
+    if (S.layers.find((l) => l.id === keepSel)) S.sel = keepSel;
+    if (S.mode === "page" && window.CSPages) { window.CSPages.ensurePage(); window.CSPages.renderPageBar(); S.psel = keepPsel; }
+    renderProjectBar(); renderLayers(); renderProps(); draw();
+    clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 300); setSaved("unsaved");
+  }
+  async function undo() {
+    if (busy()) { status("Undo is paused while a render is running."); return; }
+    if (H.undo.length < 2) return;
+    storePanel();
+    const cur = snapshot();
+    if (cur !== H.undo[H.undo.length - 1]) H.undo.push(cur);     // unsaved edits count as a step
+    H.redo.push(H.undo.pop());
+    await restore(H.undo[H.undo.length - 1]); updateUndoUi(); status("Undo");
+  }
+  async function redo() {
+    if (busy()) { status("Redo is paused while a render is running."); return; }
+    if (!H.redo.length) return;
+    const snap = H.redo.pop(); H.undo.push(snap);
+    await restore(snap); updateUndoUi(); status("Redo");
+  }
+
+  const save = () => {
+    if (!S.project || S.loading) return;
+    storePanel(); pushHistory(); setSaved("unsaved");
+    clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 800);
+  };
+  async function flushSave() {
+    clearTimeout(saveTimer); saveTimer = null;
+    if (!S.project) return;
+    const body = JSON.stringify({ name: S.project.name, panels: S.project.panels, pages: S.project.pages || [] });
+    saving = fetch(`/comic/api/project/${S.project.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body })
+      .then((r) => { setSaved(r.ok ? "saved" : "save failed"); renderPanelList(); }).catch(() => setSaved("save failed"));
+    await saving; saving = null;
+  }
+  const postJson = (url, data) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data) }).then((r) => r.json());
+
+  async function openProject(pid) {
+    if (saveTimer) await flushSave();
+    S.project = await api(`/comic/api/project/${pid}`);
+    if (!S.project.panels.length) S.project.panels.push({ id: "p1", name: "Panel 1", loc: null, layers: [] });
+    localStorage.setItem("comicStudio.project", pid);
+    S.project.pages = S.project.pages || [];
+    S.panelId = null; S.pageId = null; S.psel = null;
+    await openPanel(S.project.panels[0].id);
+    resetHistory();
+    if (S.mode === "page" && window.CSPages) { window.CSPages.ensurePage(); window.CSPages.renderPageBar(); fit(); renderLayers(); renderProps(); draw(); }
+  }
+
+  async function openPanel(id) {
+    storePanel();
+    S.loading = true; S.panelId = id; S.sel = null; S.layers = [];
+    const p = curPanel(), loc = p.loc && S.bank.locations.find((l) => l.id === p.loc.id && !l.asset_only) ? p.loc : null;
+    try {
+      await loadLocation(loc ? loc.id : S.bank.locations.find((l) => !l.asset_only).id, loc && loc.view, loc && loc.lighting);
+      for (const saved of p.layers || []) {
+        const l = { ...saved, id: saved.id || uid++ }; uid = Math.max(uid, l.id + 1); S.layers.push(l);
+        if (l.type === "panel" && l.imgUrl) { const img = new Image(); img.onload = () => { l.img = img; draw(); renderLayers(); }; img.src = l.imgUrl; }
+        else if (l.imgUrl) loadLayerImage(l, l.imgUrl).catch(() => {});
+        if (l.type === "crowd") crowdPreview(l);
+      }
+      const pl = S.layers.find((x) => x.type === "plate");           // the plate got its id before the saved layers
+      if (pl && S.layers.some((x) => x !== pl && x.id === pl.id)) pl.id = uid++;
+    } finally { S.loading = false; }
+    renderProjectBar(); renderLayers(); renderProps(); draw(); setSaved("saved");
+  }
+
+  const tabIds = () => { try { return JSON.parse(LS.get("tabs", "[]")) || []; } catch (e) { return []; } };
+  function renderProjectBar() {
+    api("/comic/api/projects").then((list) => {
+      if (!S.project) return;
+      const tabs = tabIds().filter((id) => list.some((p) => p.id === id));
+      if (!tabs.includes(S.project.id)) tabs.push(S.project.id);
+      LS.set("tabs", JSON.stringify(tabs));
+      const nm = (id) => esc((id === S.project.id ? S.project : list.find((x) => x.id === id)).name);
+      $("tabs").innerHTML = tabs.map((id) => `<div class="ptab ${id === S.project.id ? "active" : ""}" data-id="${id}" title="${nm(id)}">
+          <span class="nm">${nm(id)}</span>${tabs.length > 1 ? `<span class="x" data-x="1" title="Close tab (the project stays saved; File > Open project)">&#x2715;</span>` : ""}</div>`).join("")
+        + `<div class="ptab add" title="New project">+</div>`;
+      $("tabs").querySelectorAll(".ptab").forEach((el) => el.onclick = (e) => {
+        if (el.classList.contains("add")) return newProject();
+        if (e.target.dataset.x) return closeTab(el.dataset.id);
+        if (el.dataset.id !== S.project.id) openProject(el.dataset.id);
+      });
+      $("projList").innerHTML = list.map((p) => `<button data-pid="${p.id}" class="${p.id === S.project.id ? "cur" : ""}">${esc(p.name)}</button>`).join("");
+      $("projList").querySelectorAll("button").forEach((b) => b.onclick = () => { closeMenus(); openProject(b.dataset.pid); });
+    });
+    renderPanelList();
+  }
+  const newPanelId = () => "p" + Date.now().toString(36);
+
+  async function newProject() {
+    const name = prompt("Name of the new project:", "New project"); if (!name) return;
+    if (saveTimer) await flushSave();
+    const pr = await postJson("/comic/api/projects", { name });
+    await openProject(pr.id);
+  }
+  async function saveNow() {             // projects also save themselves ~1 s after every change
+    if (!S.project) return;
+    storePanel(); await flushSave();
+    status(`Saved to bank/projects/${S.project.id}.json`);
+  }
+  async function packProject() {           // the project's images into the repo, links rewritten to the copies
+    if (!S.project) return;
+    if (!confirm(`Copy the images "${S.project.name}" uses into the repo (bank/projects/files/${S.project.id})?\n\n` +
+      "The originals in output/ stay. Run it again later to add new renders.")) return;
+    storePanel(); await flushSave();
+    status("Packing images...");
+    try {
+      const r = await fetch(`/comic/api/project/${S.project.id}/pack`, { method: "POST" }).then((x) => x.json());
+      if (r.error) throw new Error(r.error);
+      const mb = (r.bytes / 1048576).toFixed(1);
+      const msg = `Packed: ${r.copied} image(s) copied (${mb} MB), ${r.kept} already packed` +
+        (r.missing.length ? `, ${r.missing.length} missing from output/ (left as they were)` : "") + ` -> ${r.folder}`;
+      await openProject(S.project.id);                      // reload with the new links
+      setTimeout(() => status(msg), 1500);                  // after the reload's own status messages
+      alert(msg);
+    } catch (e) { status("Pack failed: " + e.message); }
+  }
+  async function closeTab(id) {
+    const tabs = tabIds(); if (tabs.length < 2) return;
+    const i = tabs.indexOf(id); if (i < 0) return;
+    tabs.splice(i, 1); LS.set("tabs", JSON.stringify(tabs));
+    if (id === S.project.id) await openProject(tabs[Math.max(0, i - 1)]); else renderProjectBar();
+  }
+  async function deleteProject() {
+    if (!confirm(`Delete the project "${S.project.name}"? The file is moved to bank/projects/_trash (not erased).`)) return;
+    const id = S.project.id; clearTimeout(saveTimer); saveTimer = null;
+    await fetch(`/comic/api/project/${id}`, { method: "DELETE" });
+    const list = await api("/comic/api/projects");
+    const tabs = tabIds().filter((t) => t !== id && list.some((p) => p.id === t)); LS.set("tabs", JSON.stringify(tabs));
+    const next = tabs[0] || (list[0] && list[0].id) || (await postJson("/comic/api/projects", { name: "New project" })).id;
+    S.project = null; await openProject(next);
+  }
+  async function renameProject() {
+    const name = prompt("Project name:", S.project.name); if (!name) return;
+    S.project.name = name; await flushSave(); renderProjectBar();
+  }
+  async function addPanel(copyCurrent) {
+    storePanel();
+    const cur = curPanel();
+    const p = copyCurrent
+      ? { id: newPanelId(), name: cur.name + " copy", loc: { ...cur.loc }, layers: JSON.parse(JSON.stringify(cur.layers || [])) }
+      : { id: newPanelId(), name: `Panel ${S.project.panels.length + 1}`, loc: cur ? { ...cur.loc } : null, layers: [] };
+    const i = S.project.panels.indexOf(cur);
+    S.project.panels.splice(i + 1, 0, p);
+    await openPanel(p.id); save();
+  }
+  const panelOf = (id) => (id ? S.project.panels.find((x) => x.id === id) : curPanel());
+  async function dupPanel(id) { if (id && id !== S.panelId) await openPanel(id); return addPanel(true); }
+  function renamePanel(id) {
+    const p = panelOf(id); const name = prompt("Panel name:", p.name); if (!name) return;
+    p.name = name; renderPanelList(); save();
+  }
+  async function deletePanel(id) {
+    if (S.project.panels.length < 2) { status("A project needs at least one panel."); return; }
+    const p = panelOf(id);
+    if (!confirm(`Delete "${p.name}" from this project? (Rendered images stay in output/comic_studio.)`)) return;
+    const i = S.project.panels.indexOf(p);
+    S.project.panels.splice(i, 1);
+    if (p.id === S.panelId) { S.panelId = null; await openPanel(S.project.panels[Math.max(0, i - 1)].id); }
+    else renderPanelList();
+    save();
+  }
+  // panels sub-sidebar: a card per panel (newest final image, else its plate), click = open
+  function panelThumb(p) {
+    const fin = (p.layers || []).filter((l) => l.type === "panel" && l.imgUrl).pop();
+    if (fin) return fin.imgUrl;
+    return p.loc ? `/comic/api/plate/${p.loc.id}/${p.loc.view}/${p.loc.lighting}` : "";
+  }
+  function renderPanelList() {
+    if (!S.project) return;
+    const pg = S.mode === "page" && window.CSPages;
+    $("plTitle").textContent = pg ? "Pages" : "Panels";
+    $("plAdd").textContent = pg ? "+ New page" : "+ New panel";
+    $("plAdd").title = pg ? "Add a new page after the current one" : "Add a new empty panel after the current one (same location)";
+    if (pg) return window.CSPages.renderList();
+    $("plItems").innerHTML = S.project.panels.map((p, i) => `
+      <div class="pl-item ${p.id === S.panelId ? "cur" : ""}" data-id="${p.id}" title="${esc(p.name)}">
+        <div class="pl-thumb" style="${panelThumb(p) ? `background-image:url('${panelThumb(p)}')` : ""}"><span class="pl-num">${i + 1}</span></div>
+        <div class="pl-row"><span class="pl-name">${esc(p.name)}</span>
+          <button data-a="ren" title="Rename">&#x270E;</button><button data-a="dup" title="Duplicate">&#x29C9;</button>
+          <button data-a="del" class="del" title="Delete">&#x2715;</button></div>
+      </div>`).join("");
+    $("plItems").querySelectorAll(".pl-item").forEach((el) => el.onclick = (e) => {
+      const a = (e.target.closest("button[data-a]") || {}).dataset, id = el.dataset.id;
+      if (a && a.a === "ren") return renamePanel(id);
+      if (a && a.a === "dup") return dupPanel(id);
+      if (a && a.a === "del") return deletePanel(id);
+      if (id !== S.panelId) openPanel(id).then(save);
+    });
+    enableReorder($("plItems"), (f, t) => { moveItem(S.project.panels, f, t); renderPanelList(); save(); });
+  }
+  // drag a card onto another to reorder (drop on its upper/lower half = before/after it)
+  function enableReorder(box, move) {
+    let from = null;
+    const clear = () => box.querySelectorAll(".drop-before, .drop-after").forEach((x) => x.classList.remove("drop-before", "drop-after"));
+    const after = (el, e) => { const r = el.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+    box.querySelectorAll(".pl-item").forEach((el, i) => {
+      el.draggable = true;
+      el.ondragstart = (e) => { from = i; el.classList.add("dragsrc"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(i)); };
+      el.ondragend = () => { from = null; el.classList.remove("dragsrc"); clear(); };
+      el.ondragover = (e) => { if (from === null) return; e.preventDefault(); clear(); el.classList.add(after(el, e) ? "drop-after" : "drop-before"); };
+      el.ondrop = (e) => {
+        e.preventDefault(); if (from === null) return;
+        let to = i + (after(el, e) ? 1 : 0); if (from < to) to--;
+        const f = from; from = null; clear();
+        if (to !== f) move(f, to);
+      };
+    });
+  }
+  const moveItem = (arr, f, t) => { const [x] = arr.splice(f, 1); arr.splice(t, 0, x); };
+  function togglePanelList(on) {
+    const v = on == null ? !document.body.classList.contains("pl-open") : on;
+    document.body.classList.toggle("pl-open", v); $("plToggle").classList.toggle("active", v);
+    LS.set("panelList", v ? "1" : "0"); resize();
+  }
+
+
+  // ---------- per-panel framing (shot + aspect) and the hand-set horizon ----------
+  const ASPECTS = [["plate", "Same as the plate"], ["3:4", "3:4 portrait"], ["4:3", "4:3 landscape"], ["1:1", "1:1 square"],
+    ["9:16", "9:16 tall"], ["16:9", "16:9 wide"], ["3:1", "3:1 strip"], ["1:3", "1:3 tall strip"]];
+  const SHOTS = [["full", "Full"], ["wide", "Wide"], ["medium", "Medium"], ["close", "Close-up"], ["xclose", "Extreme close-up"]];
+  const panelRect = (l) => (l && l.crop) || { x: 0, y: 0, w: S.scale.width, h: S.scale.height };
+  function frameFor(shot, aspect) {
+    const W = S.scale.width, H = S.scale.height;
+    if (shot === "full") return null;
+    const ar = aspect === "plate" || !aspect ? W / H : (([a, b]) => a / b)(aspect.split(":").map(Number));
+    const sel = S.layers.find((x) => x.id === S.lastFig && x.visible && (x.type === "character" || x.type === "pair"));   // last selected character
+    const b = sel ? charBox(sel) : null, f0 = (S.scale.focal || [])[0];
+    let h = shot === "wide" ? H : b ? b.h * { medium: 0.62, close: 0.34, xclose: 0.17 }[shot] : H * { medium: 0.6, close: 0.35, xclose: 0.2 }[shot];
+    let w = h * ar;
+    if (w > W) { w = W; h = W / ar; }
+    if (h > H) { h = H; w = H * ar; }
+    const cx = b ? sel.x : f0 ? f0[0] : W / 2, cy = b ? b.y + h * 0.42 : f0 ? f0[1] : H / 2;
+    const x = Math.max(0, Math.min(W - w, cx - w / 2)), y = Math.max(0, Math.min(H - h, cy - h / 2));
+    return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h), shot, aspect: aspect || "plate", on: sel ? sel.name : null };
+  }
+  function setFraming(shot, aspect, keepCenter) {
+    const p = curPanel(); if (!p) return;
+    const old = p.crop;
+    if (keepCenter && old) {                 // aspect change: same center and height, new width
+      const W = S.scale.width, H = S.scale.height, ar = aspect === "plate" ? W / H : (([a, b]) => a / b)(aspect.split(":").map(Number));
+      let h = old.h, w = h * ar; if (w > W) { w = W; h = W / ar; } if (h > H) { h = H; w = H * ar; }
+      const cx = old.x + old.w / 2, cy = old.y + old.h / 2;
+      p.crop = { ...old, aspect, w: Math.round(w), h: Math.round(h), x: Math.round(Math.max(0, Math.min(W - w, cx - w / 2))),
+        y: Math.round(Math.max(0, Math.min(H - h, cy - h / 2))) };
+    } else p.crop = frameFor(shot, aspect || (old && old.aspect) || "plate");
+    if (!p.crop) S.cropEdit = false;
+    renderProps(); draw(); save();
+  }
+  function hzFit(hy) {                       // same rule as the server: people near the bottom keep their size
+    if (S.scale.camera) { S.scale.horizon_y = hy; return; }        // camera set: the horizon only tilts it
+    const B = S.hzBase || S.scale, y0 = S.scale.height * 0.9, b0 = B.a * y0 + B.c;
+    if (b0 <= 1 || y0 - hy <= 1) return;
+    S.scale.a = b0 / (y0 - hy); S.scale.c = -S.scale.a * hy; S.scale.horizon_y = hy;
+  }
+  async function saveHorizon(y) {
+    await fetch(`/comic/api/location/${S.loc.id}/horizon`, { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: S.loc.view, y }) });
+    await reloadScale();
+    status(y == null ? "Horizon back to the one fitted from the scale spots." : `Horizon saved for this view (y ${Math.round(y)}).`);
+  }
+  async function reloadScale() {
+    const q = new URLSearchParams({ view: S.loc.view, lighting: S.loc.lighting });
+    const m = await api(`/comic/api/location/${S.loc.id}?${q}`);
+    for (const k of ["a", "c", "horizon_y", "horizon_edited", "horizon_auto", "camera", "camera_auto_m"]) S.scale[k] = m[k];
+    S.layers.filter((x) => x.type === "crowd").forEach((x) => { x._pkey = null; crowdPreview(x); });   // crowds re-plan on the new scale
+    renderScene(); renderProps(); draw();
+  }
+  async function saveCamera(h, fov) {         // h = null: auto (eye-level line from the scale spots)
+    const r = await fetch(`/comic/api/location/${S.loc.id}/camera`, { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: S.loc.view, height_m: h, fov_deg: fov }) }).then((x) => x.json());
+    if (r.error) { status("Camera: " + r.error); return; }
+    await reloadScale();
+    status(h == null ? "Camera back to auto (eye level, from the scale spots)." : `Camera saved for this view: ${h} m high.`);
+  }
+
+  function viewAngle(l) {                    // camera elevation on a character's middle, degrees (+ = seen from above)
+    const m = S.scale, cam = m && m.camera;
+    if (!cam || m.horizon_y == null) return 0;
+    const H = m.height, cy = H / 2, f = cy / Math.tan((cam.fov_deg || 50) * Math.PI / 360);
+    const alpha = Math.atan((l.y - cy) / f) + Math.atan((cy - m.horizon_y) / f);
+    if (alpha <= 1e-4) return 0;
+    const d = cam.height_m / Math.tan(alpha);
+    return Math.atan2(cam.height_m - (l.height_m || refH()) * 0.5, d) * 180 / Math.PI;
+  }
+  function angleOf(l) {                      // bucket used for the render (tags + pose strength), see recipes.ANGLES
+    if (l.type === "pair" || l.type === "crowd") return "";
+    const a = viewAngle(l);
+    return a >= 50 ? "above_steep" : a >= 20 ? "above" : a <= -40 ? "below_steep" : a <= -15 ? "below" : "";
+  }
+  const ANGLE_LABEL = { above: "from above", above_steep: "steeply from above", below: "from below", below_steep: "steeply from below" };
+  function leanOf(l) {                       // tilted camera: verticals converge, so upright figures lean toward the
+    const m = S.scale, cam = m && m.camera;   // vertical vanishing point. Head x-shift per px of height (0 = upright).
+    if (!cam || m.horizon_y == null || l.type !== "character") return 0;
+    const H = m.height, cy = H / 2, f = cy / Math.tan((cam.fov_deg || 50) * Math.PI / 360), t = Math.atan((cy - m.horizon_y) / f);
+    if (Math.abs(t) < 0.05) return 0;         // under ~3 degrees: keep upright
+    const yv = cy + f / Math.tan(t);
+    if (Math.abs(yv - l.y) < 1) return 0;
+    return Math.max(-0.35, Math.min(0.35, (l.x - m.width / 2) / (yv - l.y)));
+  }
+  function fitCamera(l) {
+    const m = S.scale;
+    if (m.horizon_y == null || l.y <= m.horizon_y + 2) { hint("This location has no horizon below the character: set the horizon first."); return; }
+    const target = l.h * refH() / l.height_m, fov = (m.camera || {}).fov_deg || 50, keep = m.camera;
+    const at = (hc) => { m.camera = { height_m: hc, fov_deg: fov }; const b = bodyPx(l.y);
+      return b === 0 && hc < refH() ? Infinity : b; };          // camera below the head, head past straight up: huge
+    let lo = Math.log(0.05), hi = Math.log(500);                     // body shrinks as the camera goes up
+    if (at(0.05) < target || at(500) > target) { m.camera = keep; hint("That size can't come from a camera on this horizon: move the horizon or the character."); return; }
+    for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (at(Math.exp(mid)) > target) lo = mid; else hi = mid; }
+    m.camera = keep;
+    const hc = Math.round(Math.exp((lo + hi) / 2) * 100) / 100;
+    l.autoScale = true; save();
+    saveCamera(hc, fov);
+  }
+
+  // character size: height on screen comes from the floor line (feet y) unless the layer's scale is unlocked
+  // pose skeletons are drawn 1000 px tall in their frame (standard frame 896 x 1152); a render spans that scale x its
+  // height / frame height, and the character (hair, shoes) about 1.12x the skeleton (measured on standing renders)
+  const FIG_PX = 1000, FIG_STD_H = 1152, FIG_CAL = 1.12;
+  function figurePx(l) {                     // full-height px of the person inside the render, or 0 = unknown
+    if (l.type !== "character" || l.creature || !l.img) return 0;
+    const pose = ((l.renderedSpec || {}).pose || l.pose || "").replace(/_right$/, "");
+    const fr = ((S.bank && S.bank.pose_frames) || {})[pose] || ((S.bank && S.bank.pose_frames) || {})[pose + "_right"];
+    const fh = fr ? fr[1] : FIG_STD_H;
+    return FIG_CAL * FIG_PX * l.img.height / fh;
+  }
+  function charBox(l) {
+    const h = l.autoScale ? Math.max(4, bodyPx(l.y) * (l.height_m / refH())) : l.h;
+    if (l.img && l.imgBox && figurePx(l)) {    // rendered person: body scale from the pose, outline may be taller/shorter
+      const k = h / figurePx(l), w = l.imgBox.w * k, sh = l.imgBox.h * k;
+      const fx = (l.flip ? l.imgBox.x1 - l.imgBox.feetX : l.imgBox.feetX - l.imgBox.x0) * k;
+      return { x: l.x - fx, y: l.y - sh, w, h: sh };
+    }
+    let w = h * (l.type === "pair" ? 0.62 : l.creature ? 1.3 : 0.30), x = l.x - w / 2;
+    if (l.img && l.imgBox) {                     // rendered: width from the silhouette, feet at l.x
+      const k = h / l.imgBox.h; w = l.imgBox.w * k;
+      const fx = (l.flip ? l.imgBox.x1 - l.imgBox.feetX : l.imgBox.feetX - l.imgBox.x0) * k;
+      x = l.x - fx;
+    }
+    return { x, y: l.y - h, w, h };
+  }
+
+  // ---------- data loading ----------
+  async function init() {
+    status("loading bank...");
+    S.bank = await api("/comic/api/bank"); await loadCreatures();
+    S.pairTypes = (await fetch("/comic/api/recipe/pair_types", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: "{}" }).then((r) => r.json())).pairs || [];
+    S.crowdOpts = await fetch("/comic/api/recipe/crowd_styles", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: "{}" }).then((r) => r.json()).catch(() => ({ styles: [], facing: ["mixed"] }));
+    renderLocOptions();
+    renderChars();
+    const list = await api("/comic/api/projects");
+    let pid = localStorage.getItem("comicStudio.project");
+    if (!list.find((p) => p.id === pid)) pid = list.length ? list[0].id : null;
+    if (!pid) {                                   // first run: the M1-M4 browser layout becomes Panel 1
+      const old = JSON.parse(localStorage.getItem("comicStudio.m1") || "null");
+      const pr = await postJson("/comic/api/projects", { name: "My first project",
+        panels: [{ id: "p1", name: "Panel 1", loc: old ? old.loc : null, layers: old ? old.layers : [] }] });
+      pid = pr.id;
+    }
+    await openProject(pid);
+    status("");
+  }
+
+  function renderLocOptions() {
+    const opt = (l) => `<option value="${l.id}">${esc(l.name)}</option>`;
+    const made = S.bank.locations.filter((l) => !l.asset_only), todo = S.bank.locations.filter((l) => l.asset_only);
+    $("loc").innerHTML = made.map(opt).join("") +
+      (todo.length ? `<optgroup label="In Assets, not exported yet (exported when picked)">${todo.map(opt).join("")}</optgroup>` : "");
+    if (S.loc) $("loc").value = S.loc.id;
+  }
+  async function reloadBank() {                 // after the Assets tool exported characters or locations
+    S.bank = await api("/comic/api/bank"); await loadCreatures();
+    renderLocOptions(); renderChars();
+    const L = S.loc && S.bank.locations.find((l) => l.id === S.loc.id);
+    $("locUpdate").classList.toggle("hidden", !(L && L.stale));
+  }
+  async function exportLocAsset(id) {
+    status("exporting the location from Assets (horizon, floor, scale)...");
+    const r = await fetch(`/comic/api/asset_export_location/${id}`, { method: "POST" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { status("export failed: " + (j.error || r.status)); return false; }
+    await reloadBank(); return true;
+  }
+  async function loadLocation(id, view, lighting) {
+    let L = S.bank.locations.find((l) => l.id === id);
+    if (L && L.asset_only) {
+      if (!(await exportLocAsset(id))) { if (S.loc) $("loc").value = S.loc.id; return; }
+      L = S.bank.locations.find((l) => l.id === id);
+    }
+    $("loc").value = id;
+    $("locUpdate").classList.toggle("hidden", !L.stale);
+    $("view").innerHTML = L.views.map((v) => `<option>${v}</option>`).join("");
+    $("lighting").innerHTML = L.lighting.map((v) => `<option>${v}</option>`).join("");
+    $("view").value = view || L.default_view;
+    $("lighting").value = lighting || L.default_lighting;
+    const q = new URLSearchParams({ view: $("view").value, lighting: $("lighting").value });
+    status("loading location...");
+    S.scale = await api(`/comic/api/location/${id}?${q}`);
+    S.loc = { id, view: $("view").value, lighting: $("lighting").value };
+    setTimeout(() => ensureDepth(false), 300);
+    S.layers = S.layers.filter((l) => l.type !== "plate");
+    S.layers.unshift({ id: uid++, type: "plate", name: `Plate: ${L.name}`, visible: true, locked: true });
+    S.plate = null;
+    if (S.scale.has_plate) {
+      const img = new Image();
+      img.onload = () => { S.plate = img; fit(); draw(); status(""); };
+      img.onerror = () => status("plate image failed to load");
+      img.src = S.scale.plate_url;
+    } else {
+      status(`no plate for ${S.scale.view}_${S.scale.lighting}`);
+      fit();
+    }
+    renderLayers(); renderScene(); renderProps(); save();
+  }
+
+  // ---------- panels ----------
+  function renderChars() {
+    $("chars").innerHTML = S.bank.characters.filter((c) => !c.error).map((c) => `
+      <div class="char ${S.pick === c.id ? "sel" : ""}" data-id="${c.id}">
+        <span><span class="sw" style="background:${colorOf(c.id)}"></span>${c.name}</span>
+        <span class="h">${c.height_m ? c.height_m.toFixed(2) + " m" : "no height"}</span>
+      </div>`).join("") + ((S.creatures || []).length ? `<div class="pal-grp">Creatures</div>` + S.creatures.map((c) => `
+      <div class="char ${S.pick === c.id ? "sel" : ""}" data-id="${c.id}" title="Library > Creatures">
+        <span><span class="sw" style="background:${colorOf(c.id)}"></span>${esc(c.name)}</span>
+        <span class="h">${c.height_m ? c.height_m.toFixed(2) + " m" : "size?"}</span></div>`).join("") : "") + `<div class="pal-grp">Generic</div>
+      <div class="char ${S.tool === "crowd" ? "sel" : ""}" data-crowd="1" title="Background people without LoRAs (C)">
+        <span><span class="sw" style="background:#8a8f98"></span>Crowd</span><span class="h">background people</span></div>`;
+    $("chars").querySelectorAll(".char").forEach((el) => el.onclick = () => {
+      if (el.dataset.crowd) { S.pick = null; setTool(S.tool === "crowd" ? "place" : "crowd"); renderChars(); return; }
+      S.pick = S.pick === el.dataset.id ? null : el.dataset.id;
+      setTool("place"); renderChars();
+    });
+  }
+
+  function orderedLayers() {           // drawing order (bottom first); characters by depth when autoDepth is on
+    const plate = S.layers.filter((l) => l.type === "plate");
+    const panels = S.layers.filter((l) => l.type === "panel");
+    const crowds = S.layers.filter((l) => l.type === "crowd");     // background extras: always behind the characters
+    const rest = S.layers.filter((l) => (l.type === "character" || l.type === "pair"));
+    if (S.autoDepth) rest.sort((a, b) => a.y - b.y);   // higher on the floor = farther = drawn first
+    return plate.concat(crowds, rest, panels);
+  }
+
+  const EYE = `<svg viewBox="0 0 24 24"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/></svg>`;
+  const LOCK = `<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>`;
+  const UNLOCK = `<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.7-1.5"/></svg>`;
+  function renderLayers() {
+    if (S.mode === "page" && window.CSPages) return window.CSPages.renderLayers();
+    const list = orderedLayers().slice().reverse();   // top of the list = front
+    $("layers").innerHTML = list.map((l) => `
+      <div class="layer ${S.sel === l.id ? "sel" : ""}" data-id="${l.id}">
+        <span class="eye ${l.visible ? "" : "off"}" data-act="eye" title="Show / hide">${EYE}</span>
+        <span class="lock ${l.locked ? "on" : ""}" ${l.type === "plate" ? 'title="The plate is always locked"' : 'data-act="lock" title="Lock / unlock (a locked layer cannot be dragged)"'}>${l.locked ? LOCK : UNLOCK}</span>
+        <span class="thumb" style="background:${thumbOf(l)}"></span>
+        <span class="name" title="${esc(l.name)}">${esc(l.name)}</span>
+        ${isFigure(l) ? `<button class="lr ${needsRender(l) ? "todo" : ""}" data-act="render" ${l.job ? "disabled" : ""}
+          title="${l.job ? "Rendering..." : needsRender(l) ? "New or changed: render it" : "Render again (new image, same settings)"}">${l.job ? "..." : "Render"}</button>` : ""}
+      </div>`).join("") + `<p class="note">${S.autoDepth ? "Auto depth: nearer characters are drawn in front." : ""}</p>`;
+    $("layers").querySelectorAll(".layer").forEach((el) => el.onclick = (e) => {
+      const l = S.layers.find((x) => x.id === +el.dataset.id), act = (e.target.closest("[data-act]") || {}).dataset;
+      if (act && act.act === "render") { renderLayer(l); return; }
+      if (act && act.act === "eye") { l.visible = !l.visible; save(); }
+      else if (act && act.act === "lock") { l.locked = !l.locked; save(); }
+      else S.sel = l.id;
+      renderLayers(); renderProps(); draw();
+    });
+  }
+
+  const EDIT_CHIPS = [
+    ["Expression", ["smile happily", "laugh", "look angry", "look sad", "look surprised", "blush, embarrassed", "close the eyes"]],
+    ["Pose", ["cross the arms", "put the hands on the hips", "wave with one hand", "point forward", "sit on the floor", "run", "turn to show the back"]],
+    ["Outfit / item", ["change the outfit to ", "hold a ", "remove the ", "add a "]]];
+  async function loadEditRefs() {             // Library pictures usable as image 2
+    if (S.editRefs) return S.editRefs;
+    const kinds = ["clothing", "accessory", "item", "creature", "character"];
+    const lists = await Promise.all(kinds.map((k) => api(`/comic/api/assets?kind=${k}`).catch(() => [])));
+    S.editRefs = kinds.flatMap((k, i) => lists[i].filter((a) => a.preview).map((a) => ({ kind: k, id: a.id, name: a.name || a.id })));
+    return S.editRefs;
+  }
+  function editUi(l) {
+    const refs = S.editRefs || [];
+    return `<h3 style="margin-top:12px">Edit by instruction (Qwen)</h3>
+      ${l.img ? `<textarea id="eTxt" rows="3" style="width:100%" placeholder="e.g. Make her smile and cross her arms / Change the outfit to a red leather jacket">${esc(l.editDraft || "")}</textarea>
+      ${EDIT_CHIPS.map(([g, xs]) => `<div class="note" style="margin:4px 0 2px">${g}</div><div class="btns" style="flex-wrap:wrap">${xs.map((x) =>
+        `<button class="eChip" data-t="${esc(x)}">${esc(x.trim())}${x.endsWith(" ") ? "..." : ""}</button>`).join("")}</div>`).join("")}
+      <div class="row" style="margin-top:6px"><span>Image 2</span><select id="eRef"><option value="">none</option>${refs.map((r) =>
+        `<option value="${r.kind}/${r.id}" ${l.editRef === r.kind + "/" + r.id ? "selected" : ""}>${esc(r.kind)}: ${esc(r.name)}</option>`).join("")}</select></div>
+      <div class="btns"><button class="primary" id="eGo" ${l.job ? "disabled" : ""}>${l.job ? "Working..." : "Apply edit"}</button></div>
+      <p class="note">Changes this render and keeps the character (about 1.5 min, Qwen-Image-Edit 2511). The result becomes a new
+        version; pick older ones under Version. Image 2: a Library picture to copy (a jacket, a sword...). Re-render starts
+        from scratch again.</p>` : `<p class="note">Render the layer first, then describe what to change (expression, pose, outfit, items).</p>`}`;
+  }
+  function wireEditUi(l) {
+    if (!$("eTxt")) return;
+    if (!S.editRefs) loadEditRefs().then(() => { if (S.sel === l.id) renderProps(); });
+    $("eTxt").oninput = (e) => { l.editDraft = e.target.value; };
+    document.querySelectorAll(".eChip").forEach((b) => (b.onclick = () => {
+      const t = b.dataset.t, cur = (l.editDraft || "").trim();
+      l.editDraft = t.endsWith(" ") ? (cur ? cur + ", " : "") + t : (cur ? cur + ", " + t : t.charAt(0).toUpperCase() + t.slice(1));
+      $("eTxt").value = l.editDraft; $("eTxt").focus();
+    }));
+    $("eRef").onchange = (e) => { l.editRef = e.target.value; save(); };
+    $("eGo").onclick = () => {
+      const txt = (l.editDraft || "").trim();
+      if (!txt) { hint("Write what to change first."); return; }
+      const q = new URLSearchParams(l.imgUrl.split("?")[1] || "");
+      const [rk, rid] = (l.editRef || "").split("/");
+      renderLayer(l, { edit: txt, recipe: ["edit_layer", { subfolder: q.get("subfolder"), filename: q.get("filename"), instruction: txt,
+        seed: Math.floor(Math.random() * 1e9), ref_kind: rk || "", ref_id: rid || "" }] });
+    };
+  }
+  const BW_DEF = { style: "screentone", tones: 3, dot: 6, lines: 0.6, blacks: 0.35 };
+  function bwFields(c, id) {                 // c: settings object; id: prefix for element ids
+    const v = { ...BW_DEF, ...(c || {}) };
+    return `<div class="row"><span>Style</span><select id="${id}St">${[["screentone", "Screentone (flat tones)"], ["halftone", "Halftone (dots follow shading)"], ["gray", "Gray ink wash"]].map(([k, lb]) =>
+        `<option value="${k}" ${v.style === k ? "selected" : ""}>${lb}</option>`).join("")}</select></div>
+      <div class="row"><span>Tones</span><span><input type="range" id="${id}To" min="1" max="5" step="1" value="${v.tones}"> <b>${v.tones}</b></span></div>
+      <div class="row"><span>Dot size</span><span><input type="range" id="${id}Do" min="3" max="16" step="0.5" value="${v.dot}"> <b>${v.dot} px</b></span></div>
+      <div class="row"><span>Ink lines</span><span><input type="range" id="${id}Li" min="0" max="1" step="0.05" value="${v.lines}"> <b>${v.lines}</b></span></div>
+      <div class="row"><span>Blacks</span><span><input type="range" id="${id}Bl" min="0" max="1" step="0.05" value="${v.blacks}"> <b>${v.blacks}</b></span></div>`;
+  }
+  function wireBwFields(id, get, onChange) {  // get(): the settings object to write into
+    for (const [suf, key, num] of [["St", "style", false], ["To", "tones", true], ["Do", "dot", true], ["Li", "lines", true], ["Bl", "blacks", true]]) {
+      const el = $(id + suf); if (!el) continue;
+      el.onchange = (e) => { const c = get(); c[key] = num ? +e.target.value : e.target.value; onChange(); };
+      if (num) el.oninput = (e) => { const b = e.target.parentElement.querySelector("b"); if (b) b.textContent = e.target.value + (key === "dot" ? " px" : ""); };
+    }
+  }
+  async function makeBw(l) {                 // B&W version of a finished panel layer (seconds)
+    const u = new URL(l.imgUrl, location.origin);
+    l.bw = { ...BW_DEF, ...(l.bw || (curPanel() || {}).bw || {}) };
+    status("Making the black & white version...");
+    try {
+      const im = await runRecipe("screentone_panel", { subfolder: u.searchParams.get("subfolder").replace(/\\/g, "/"),
+        filename: u.searchParams.get("filename"), bw: l.bw }, (m) => status("B&W: " + m));
+      const nl = { id: uid++, type: "panel", name: `${l.name.replace(/ B&W$/, "")} B&W`, visible: true, locked: true, imgUrl: im.url,
+        seed: l.seed, nChars: l.nChars, w: l.w, h: l.h, bwOf: l.id, bw: { ...l.bw }, ...(l.crop ? { crop: { ...l.crop } } : {}) };
+      await new Promise((res, rej) => { const img = new Image(); img.onload = () => { nl.img = img; res(); };
+        img.onerror = () => rej(new Error("could not load the B&W panel")); img.src = im.url; });
+      S.layers.forEach((x) => { if (x.type === "panel") x.visible = false; });
+      S.layers.push(nl); S.sel = nl.id;
+      status("B&W version done (the color panel is kept: eye icon to switch).");
+    } catch (err) { status("B&W failed: " + err.message); console.error(err); }
+    renderLayers(); renderProps(); draw(); save();
+  }
+  // ---------- pose gallery: thumbnails (sample render of a mannequin, or the skeleton), groups, favourites, your poses
+  const PG_GROUPS = [["all", "All"], ["fav", "\u2605 Favourites"], ["recent", "Recent"], ["standing", "Standing"], ["sitting", "Sitting"],
+    ["action", "Action"], ["lying", "Lying"], ["yours", "Yours"]];
+  const pgLS = (k, d) => { try { return JSON.parse(localStorage.getItem("comicStudio.pose" + k) || "null") || d; } catch (e) { return d; } };
+  const pgSet = (k, v) => localStorage.setItem("comicStudio.pose" + k, JSON.stringify(v));
+  async function poseGallery(l) {
+    const st = { group: pgLS("Group", "all"), q: "", skel: false, list: [], busy: false };
+    const ov = document.createElement("div"); ov.id = "poseGal";
+    ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:999;display:flex;align-items:center;justify-content:center";
+    document.body.appendChild(ov);
+    const load = async () => { st.list = await api("/comic/api/pose_list"); draw2(); };
+    const pick = (id) => {
+      l.pose = id; pgSet("Recent", [id, ...pgLS("Recent", []).filter((x) => x !== id)].slice(0, 12));
+      ov.remove(); renderProps(); renderLayers(); draw(); save(); status(`Pose ${id} set on ${l.name}. Render to use it.`);
+    };
+    const shown = () => {
+      const fav = pgLS("Fav", []), rec = pgLS("Recent", []), q = st.q.toLowerCase();
+      let xs = st.list;
+      if (st.group === "fav") xs = xs.filter((p) => fav.includes(p.id));
+      else if (st.group === "recent") xs = rec.map((id) => xs.find((p) => p.id === id)).filter(Boolean);
+      else if (st.group !== "all") xs = xs.filter((p) => p.group === st.group);
+      if (q) xs = xs.filter((p) => (p.id + " " + p.tags).toLowerCase().includes(q));
+      return xs;
+    };
+    function draw2() {
+      const fav = pgLS("Fav", []), xs = shown(), missing = st.list.filter((p) => !p.sample).length;
+      ov.innerHTML = `<div style="background:#26282c;border:1px solid #444;border-radius:8px;padding:12px;width:min(1100px,94vw);max-height:92vh;display:flex;flex-direction:column;color:#ddd">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <b style="margin-right:6px">Poses</b>
+          <span class="seg">${PG_GROUPS.map(([k, lb]) => `<button data-g="${k}" class="${st.group === k ? "active" : ""}">${lb}</button>`).join("")}</span>
+          <input id="pgQ" placeholder="search name or tags" value="${esc(st.q)}" style="width:170px">
+          <label class="chk"><input type="checkbox" id="pgSk" ${st.skel ? "checked" : ""}> skeletons</label>
+          <span style="flex:1"></span>
+          <button id="pgPic">From picture...</button>
+          <button id="pgSamples" ${st.busy || !missing ? "disabled" : ""} title="A render of the plainly dressed figure per pose (about 25 s each)">${st.busy ? "Rendering..." : `Make sample renders (${missing})`}</button>
+          <button id="pgClose">Close</button></div>
+        <div id="pgMsg" class="note" style="margin:4px 0">${l.name}: current pose <b>${esc(l.pose || "-")}</b>. Click a pose to use it.</div>
+        <div style="overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:2px">
+          ${xs.map((p) => `<div class="pgTile" data-id="${p.id}" style="background:${p.id === l.pose ? "#2f4a6e" : "#1e1f22"};border:1px solid ${p.id === l.pose ? "#4a9eff" : "#3a3c40"};border-radius:6px;padding:6px;cursor:pointer;position:relative">
+            <img src="/comic/api/pose_image/${p.id}?kind=${p.sample && !st.skel ? "sample&t=" + p.sample : "skeleton"}" style="width:100%;height:170px;object-fit:contain;background:${p.sample && !st.skel ? "#fff" : "#000"};border-radius:4px">
+            <div style="font-size:12px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(p.tags)}">${esc(p.id.replace(/^my_/, ""))}</div>
+            <div class="note" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.tags || "")}</div>
+            <a class="pgFav" data-id="${p.id}" style="position:absolute;top:6px;right:8px;font-size:16px;color:${fav.includes(p.id) ? "#ffd76a" : "#777"}" title="Favourite">\u2605</a>
+            ${p.mine ? `<div style="display:flex;gap:4px;margin-top:4px">${[["edit", "\u270E", "Rename / tags"], ["mirror", "\u21C4", "Mirrored copy"], ["frame", "\u25AD", "Frame"],
+              ["del", "\u2715", "Delete"]].map(([a, ic, t]) => `<button class="pgAct" data-a="${a}" data-id="${p.id}" title="${t}" style="padding:1px 6px">${ic}</button>`).join("")}</div>` : ""}
+          </div>`).join("") || `<p class="note">No poses here.</p>`}</div></div>`;
+      ov.querySelectorAll("[data-g]").forEach((b) => (b.onclick = () => { st.group = b.dataset.g; pgSet("Group", st.group); draw2(); }));
+      const q = ov.querySelector("#pgQ"); q.oninput = () => { st.q = q.value; const pos = q.selectionStart; draw2(); const q2 = ov.querySelector("#pgQ"); q2.focus(); q2.setSelectionRange(pos, pos); };
+      ov.querySelector("#pgSk").onchange = (e) => { st.skel = e.target.checked; draw2(); };
+      ov.querySelector("#pgClose").onclick = () => ov.remove();
+      ov.querySelector("#pgPic").onclick = () => { ov.remove(); poseFromPicture(l); };
+      ov.querySelector("#pgSamples").onclick = () => makeSamples();
+      ov.querySelectorAll(".pgTile").forEach((t) => (t.onclick = (e) => { if (e.target.closest(".pgFav,.pgAct")) return; pick(t.dataset.id); }));
+      ov.querySelectorAll(".pgFav").forEach((a) => (a.onclick = () => { const f = pgLS("Fav", []);
+        pgSet("Fav", f.includes(a.dataset.id) ? f.filter((x) => x !== a.dataset.id) : [...f, a.dataset.id]); draw2(); }));
+      ov.querySelectorAll(".pgAct").forEach((b) => (b.onclick = () => poseAction(b.dataset.a, b.dataset.id)));
+    }
+    async function poseAction(a, id) {
+      const p = st.list.find((x) => x.id === id), msg = (t) => (ov.querySelector("#pgMsg").textContent = t);
+      let body = null;
+      if (a === "edit") {
+        const name = prompt("Name of the pose (letters, numbers):", id.replace(/^my_/, "")); if (name == null) return;
+        const tags = prompt("Tags for the prompt (e.g. sitting, hugging knees):", p.tags || ""); if (tags == null) return;
+        body = { name, tags };
+      } else if (a === "mirror") body = { mirror: true };
+      else if (a === "frame") { const f = prompt("Frame: wide, tall or square", "wide"); if (!f || !["wide", "tall", "square"].includes(f)) return; body = { frame: f }; }
+      else if (a === "del") {
+        if (!confirm(`Delete your pose "${id}"? (It goes to assets/comic_poses/_trash.)`)) return;
+        const r = await fetch(`/comic/api/poses/${id}`, { method: "DELETE" }).then((x) => x.json());
+        if (r.error) { msg(r.error); return; }
+        S.bank.poses = S.bank.poses.filter((x) => x !== id); await load(); return;
+      }
+      const r = await fetch(`/comic/api/poses/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((x) => x.json());
+      if (r.error) { msg(r.error); return; }
+      const nb = await api("/comic/api/bank"); S.bank.poses = nb.poses; S.bank.pose_frames = nb.pose_frames;
+      if (a === "edit" && l.pose === id) { l.pose = r.id; save(); }
+      await load(); msg(a === "mirror" ? `Mirrored copy: ${r.id}` : a === "frame" ? "Frame changed (make its sample again)." : `Saved as ${r.id}.`);
+    }
+    async function makeSamples() {
+      st.busy = true; draw2();
+      const todo = st.list.filter((p) => !p.sample);
+      for (let i = 0; i < todo.length; i++) {
+        const p = todo[i];
+        try {
+          const im = await runRecipe("pose_sample", { pose: p.id, seed: 7 }, (m) => { const el = ov.querySelector("#pgMsg"); if (el) el.textContent = `Sample ${i + 1}/${todo.length} (${p.id}): ${m}`; });
+          await fetch(`/comic/api/pose_sample/${p.id}`, { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ subfolder: im.subfolder.replace(/\\/g, "/"), filename: im.filename }) });
+          p.sample = Date.now();
+          if (document.body.contains(ov)) draw2();
+        } catch (err) { const el = ov.querySelector("#pgMsg"); if (el) el.textContent = `Sample of ${p.id} failed: ${err.message}`; }
+      }
+      st.busy = false; if (document.body.contains(ov)) { await load(); }
+    }
+    await load();
+  }
+  async function poseFromPicture(l, file) {   // picture -> DWPose -> skeletons -> name + tags -> pose library
+    if (!file) {
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*";
+      inp.onchange = () => inp.files[0] && poseFromPicture(l, inp.files[0]); inp.click(); return;
+    }
+    status("Reading the pose from the picture...");
+    try {
+      const fd = new FormData(); fd.append("image", file, file.name.replace(/[^\w.-]+/g, "_")); fd.append("subfolder", "comic_pose_src"); fd.append("overwrite", "true");
+      const up = await fetch("/upload/image", { method: "POST", body: fd }).then((r) => r.json());
+      const res = await runRecipe("pose_extract", { image: `${up.subfolder}/${up.name}` }, (m) => status("Pose: " + m));
+      showPoseDialog(l, res.all, URL.createObjectURL(file), file.name.replace(/\.[^.]+$/, ""));
+      status(`${res.all.length} pose(s) found.`);
+    } catch (err) { status("Pose from picture failed: " + err.message); console.error(err); }
+  }
+  function showPoseDialog(l, poses, srcUrl, base) {
+    const ov = document.createElement("div");
+    ov.id = "poseDlg";
+    ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:999;display:flex;align-items:center;justify-content:center";
+    ov.innerHTML = `<div style="background:#26282c;border:1px solid #444;border-radius:8px;padding:14px;max-width:92vw;max-height:90vh;overflow:auto;color:#ddd">
+      <h3 style="margin:0 0 8px">Pose from picture: ${poses.length} ${poses.length === 1 ? "person" : "people"} found</h3>
+      <div style="display:flex;gap:12px;align-items:flex-start">
+        <img src="${srcUrl}" style="max-height:340px;max-width:260px;border-radius:4px">
+        ${poses.map((p, i) => `<div style="width:200px">
+          <img src="${p.url}" style="width:200px;background:#000;border-radius:4px">
+          <input class="pdName" data-i="${i}" value="${esc(base + (poses.length > 1 ? "_" + (i + 1) : ""))}" style="width:100%;margin-top:4px" placeholder="name">
+          <input class="pdTags" data-i="${i}" style="width:100%;margin-top:4px" placeholder="tags, e.g. standing, leaning, arms crossed">
+          <select class="pdFrame" data-i="${i}" style="width:100%;margin-top:4px" title="Picture shape for this pose (the render follows it)">
+            <option value="auto">Frame: auto (fits the skeleton)</option><option value="wide">Frame: wide (lying, kicking)</option>
+            <option value="tall">Frame: tall</option><option value="square">Frame: square</option></select>
+          <button class="pdSave primary" data-i="${i}" style="margin-top:4px;width:100%">Save &amp; use</button></div>`).join("")}
+      </div>
+      <p class="note" style="max-width:700px">Saved poses go to the pose list for every character (as my_&lt;name&gt;). The tags
+        describe the pose in the prompt (e.g. "sitting, hugging knees"). Left to right as in the picture.</p>
+      <div class="btns"><button id="pdClose">Close</button></div></div>`;
+    document.body.appendChild(ov);
+    ov.querySelector("#pdClose").onclick = () => ov.remove();
+    ov.querySelectorAll(".pdSave").forEach((b) => (b.onclick = async () => {
+      const i = +b.dataset.i, p = poses[i];
+      const name = ov.querySelector(`.pdName[data-i="${i}"]`).value, tags = ov.querySelector(`.pdTags[data-i="${i}"]`).value,
+        frame = ov.querySelector(`.pdFrame[data-i="${i}"]`).value;
+      const r = await fetch("/comic/api/poses", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, tags, frame, subfolder: p.subfolder.replace(/\\/g, "/"), filename: p.filename }) }).then((x) => x.json());
+      if (r.error) { status("Saving the pose failed: " + r.error); return; }
+      const nb = await api("/comic/api/bank"); S.bank.poses = nb.poses; S.bank.pose_frames = nb.pose_frames;   // frame sizes
+      l.pose = r.id; ov.remove(); renderProps(); renderLayers(); draw(); save();
+      status(`Pose saved as ${r.id} and set on ${l.name}. Render to use it.`);
+    }));
+  }
+  const NEWCAM = [["yaw", "Turn", -45, 45, 1, "&deg; (right +)"], ["pitch", "Tilt", -30, 30, 1, "&deg; (down +)"], ["fwd", "Forward", -4, 4, 0.1, "m"],
+    ["side", "Sideways", -4, 4, 0.1, "m (right +)"], ["up", "Height", -1.4, 6, 0.1, "m (up +)"]];
+  async function pictureAsView(file) {      // a picture of the same place -> (restyled) -> a new view
+    if (!file) { const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*";
+      inp.onchange = () => inp.files[0] && pictureAsView(inp.files[0]); inp.click(); return; }
+    const loc = { ...S.loc }, src = URL.createObjectURL(file);
+    const ov = document.createElement("div"); ov.id = "picDlg";
+    ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:999;display:flex;align-items:center;justify-content:center";
+    ov.innerHTML = `<div style="background:#26282c;border:1px solid #444;border-radius:8px;padding:14px;max-width:94vw;max-height:92vh;overflow:auto;color:#ddd">
+      <h3 style="margin:0 0 8px">Add a picture as a view of ${esc(loc.id)}</h3>
+      <div style="display:flex;gap:12px;align-items:flex-start">
+        <div><div class="note">This location now</div><img src="${S.scale.plate_url}" style="height:340px;border-radius:4px"></div>
+        <div><div class="note">Your picture</div><img id="pvImg" src="${src}" style="height:340px;border-radius:4px"></div></div>
+      <div class="row" style="margin-top:8px"><span>View name</span><input id="pvName" value="${esc(file.name.replace(/\.[^.]+$/, ""))}"></div>
+      <div class="row"><span>Shows lighting</span><select id="pvLt">${(S.scale.lightings || [loc.lighting]).map((lt) => `<option ${lt === loc.lighting ? "selected" : ""}>${esc(lt)}</option>`).join("")}</select></div>
+      <label class="chk"><input type="checkbox" id="pvStyle" checked> Redraw it in this location's art style (its lines + this location's own model and tags, about 30 s)</label>
+      <div class="btns"><button class="primary" id="pvGo">Make the view</button><button id="pvClose">Close</button></div>
+      <div class="kv" id="pvMsg">It is cropped to this location's picture size (centered). Horizon from its vanishing point; depth and floor
+        are found when you open the view.</div></div>`;
+    document.body.appendChild(ov);
+    ov.querySelector("#pvClose").onclick = () => ov.remove();
+    ov.querySelector("#pvGo").onclick = async () => {
+      const msg = (t) => (ov.querySelector("#pvMsg").textContent = t), b = ov.querySelector("#pvGo"); b.disabled = true;
+      try {
+        const fd = new FormData(); fd.append("image", file, file.name.replace(/[^\w.-]+/g, "_")); fd.append("subfolder", "comic_view_src"); fd.append("overwrite", "true");
+        const up = await fetch("/upload/image", { method: "POST", body: fd }).then((r) => r.json());
+        const im = await runRecipe("view_picture", { location: loc.id, image: `${up.subfolder}/${up.name}`, view: loc.view,
+          lighting: loc.lighting, restyle: ov.querySelector("#pvStyle").checked, seed: Math.floor(Math.random() * 1e9) }, (m) => msg("Working: " + m));
+        ov.querySelector("#pvImg").src = im.url;
+        const res = await fetch(`/comic/api/location/${loc.id}/views`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: ov.querySelector("#pvName").value, lighting: ov.querySelector("#pvLt").value,
+            subfolder: im.subfolder.replace(/\\/g, "/"), filename: im.filename, horizon_y: null, picture: file.name }) }).then((x) => x.json());
+        if (res.error) throw new Error(res.error);
+        msg(`Saved as view "${res.view}". Opening it...`);
+        await reloadBank(); await loadLocation(loc.id, res.view, res.lighting); save();
+        setTimeout(() => ov.remove(), 1200);
+        status(`New view "${res.view}" from your picture (check the horizon and floor in the plate settings).`);
+      } catch (err) { msg("Failed: " + err.message); b.disabled = false; }
+    };
+  }
+  async function makeViewLighting(lt) {      // another lighting for a view made from a camera move
+    const loc = { ...S.loc }, ref = (S.scale.plates || [])[0];
+    if (!ref) { status("This view has no picture yet."); return; }
+    S.vlJob = lt; renderProps();
+    try {
+      status(`${lt}: re-projecting...`);
+      const r = await fetch(`/comic/api/location/${loc.id}/view_lighting`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ view: loc.view, lighting: lt }) }).then((x) => x.json());
+      if (r.error) throw new Error(r.error);
+      const im = await runRecipe("view_fill", { location: loc.id, subfolder: r.subfolder, warp: r.warp, mask: r.mask,
+        seed: Math.floor(Math.random() * 1e9), ref_view: loc.view, ref_lighting: ref }, (m) => status(`${lt}: drawing ${m}`));
+      const s = await fetch(`/comic/api/location/${loc.id}/view_plate`, { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ view: loc.view, lighting: lt, subfolder: im.subfolder.replace(/\\/g, "/"), filename: im.filename }) }).then((x) => x.json());
+      if (s.error) throw new Error(s.error);
+      if (S.loc.id === loc.id && S.loc.view === loc.view) { const q = new URLSearchParams({ view: loc.view, lighting: S.loc.lighting });
+        const m = await api(`/comic/api/location/${loc.id}?${q}`); S.scale.plates = m.plates; }
+      status(`"${loc.view}" now has a ${lt} picture (switch it in the Lighting menu).`);
+    } catch (err) { status(`${lt}: failed: ${err.message}`); }
+    S.vlJob = null; renderProps();
+  }
+  async function previewAngle() {             // re-project this view for the slider values (a few seconds, no AI)
+    const c = S.newCam || {};
+    status("Re-projecting the view...");
+    const r = await fetch(`/comic/api/location/${S.loc.id}/reproject`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: S.loc.view, lighting: S.loc.lighting, ...c }) }).then((x) => x.json());
+    if (r.error) { status("New camera angle: " + r.error); return; }
+    status(`Preview ready: ${(r.holes * 100).toFixed(0)}% new area to draw.`);
+    showAngleDialog(r, { ...c });
+  }
+  function showAngleDialog(r, move) {
+    const ov = document.createElement("div");
+    ov.id = "angleDlg";
+    ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:999;display:flex;align-items:center;justify-content:center";
+    const desc = NEWCAM.filter(([k]) => +move[k]).map(([k, lb, , , , u]) => `${lb} ${move[k]}${u.replace(/&deg;/, "°").replace(/ \(.*\)/, "")}`).join(", ") || "no change";
+    ov.innerHTML = `<div style="background:#26282c;border:1px solid #444;border-radius:8px;padding:14px;max-width:94vw;max-height:92vh;overflow:auto;color:#ddd">
+      <h3 style="margin:0 0 8px">New camera angle: ${esc(desc)}</h3>
+      <div style="display:flex;gap:12px;align-items:flex-start">
+        <div><div class="note">Now (${esc(S.loc.view)})</div><img src="${S.scale.plate_url}" style="height:380px;border-radius:4px"></div>
+        <div><div class="note">New angle: <b>${(r.holes * 100).toFixed(0)}%</b> never seen (pink), the AI draws it</div><img id="agImg" src="${r.preview_url}" style="height:380px;border-radius:4px"></div>
+      </div>
+      <div class="row" style="margin-top:8px"><span>View name</span><input id="agName" value="angle_${Object.keys(S.scale.spots ? {} : {}).length || ""}${Date.now() % 1000}"></div>
+      <div class="row"><span>Extra hint</span><input id="agTxt" placeholder="optional, e.g. the right wall has a bookshelf"></div>
+      <div class="btns"><button class="primary" id="agFill">Draw the new areas (about 2.5 min)</button><button id="agSave" disabled>Save as new view</button>
+        <button id="agClose">Close</button></div>
+      <div class="kv" id="agMsg">Horizon ${Math.round(r.horizon_y)} px, camera ${r.camera_h.toFixed(2)} m high. ${r.holes > 0.35 ? "Large new area: the AI invents a lot; smaller moves stay closer to the original." : ""}</div></div>`;
+    document.body.appendChild(ov);
+    let filled = null;
+    ov.querySelector("#agClose").onclick = () => ov.remove();
+    ov.querySelector("#agFill").onclick = async () => {
+      const b = ov.querySelector("#agFill"); b.disabled = true;
+      try {
+        filled = await runRecipe("view_fill", { location: S.loc.id, subfolder: r.subfolder, warp: r.warp, mask: r.mask,
+          seed: Math.floor(Math.random() * 1e9), text: ov.querySelector("#agTxt").value }, (m) => (ov.querySelector("#agMsg").textContent = "Drawing: " + m));
+        ov.querySelector("#agImg").src = filled.url;
+        ov.querySelector("#agMsg").textContent = "Done. Save it as a view of this location, or draw again for another version.";
+        ov.querySelector("#agSave").disabled = false;
+      } catch (err) { ov.querySelector("#agMsg").textContent = "Failed: " + err.message; }
+      b.disabled = false; b.textContent = "Draw again";
+    };
+    ov.querySelector("#agSave").onclick = async () => {
+      if (!filled) return;
+      const res = await fetch(`/comic/api/location/${S.loc.id}/views`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: ov.querySelector("#agName").value, lighting: r.lighting, from_view: r.from_view,
+          subfolder: filled.subfolder.replace(/\\/g, "/"), filename: filled.filename, horizon_y: r.horizon_y, camera_h: r.camera_h,
+          fov: r.fov, move }) }).then((x) => x.json());
+      if (res.error) { ov.querySelector("#agMsg").textContent = "Saving failed: " + res.error; return; }
+      ov.remove();
+      await reloadBank();
+      await loadLocation(S.loc.id, res.view, res.lighting);
+      save();
+      status(`New view "${res.view}" saved and opened (switch views in the View menu).`);
+    };
+  }
+  const FX_DEF = { kind: "focus", cx: 0.5, cy: 0.45, clear: 0.35, density: 0.5, thickness: 0.45, jitter: 0.5, angle: 0, length: 0.6, color: "black", behind: true };
+  async function makeFx(l) {                  // manga effect lines on a finished panel -> new panel layer (seconds)
+    const u = new URL(l.imgUrl, location.origin), fx = { ...FX_DEF, ...(l.fx || {}), seed: Math.floor(Math.random() * 1e9) };
+    status("Drawing the effect lines...");
+    try {
+      const im = await runRecipe("manga_lines_panel", { subfolder: u.searchParams.get("subfolder").replace(/\\/g, "/"),
+        filename: u.searchParams.get("filename"), fx }, (m) => status("Effect lines: " + m));
+      const nl = { id: uid++, type: "panel", name: `${l.name.replace(/ \+ .* lines$/, "")} + ${fx.kind} lines`, visible: true, locked: true,
+        imgUrl: im.url, seed: l.seed, nChars: l.nChars, w: l.w, h: l.h, fxOf: l.id, fx, ...(l.bwOf ? { bwOf: l.bwOf } : {}),
+        ...(l.crop ? { crop: { ...l.crop } } : {}) };
+      await new Promise((res, rej) => { const img = new Image(); img.onload = () => { nl.img = img; res(); };
+        img.onerror = () => rej(new Error("could not load the result")); img.src = im.url; });
+      S.layers.forEach((x) => { if (x.type === "panel") x.visible = false; });
+      S.layers.push(nl); S.sel = nl.id;
+      status("Effect lines added as a new panel layer (the one without stays: eye icon).");
+    } catch (err) { status("Effect lines failed: " + err.message); console.error(err); }
+    renderLayers(); renderProps(); draw(); save();
+  }
+  function fxUi(l) {
+    const f = { ...FX_DEF, ...(l.fx || {}) }, rng = (id, lb, k, mn, mx, st, u = "") => `<div class="row"><span>${lb}</span><span>
+      <input type="range" id="${id}" data-k="${k}" min="${mn}" max="${mx}" step="${st}" value="${f[k]}"> <b>${f[k]}${u}</b></span></div>`;
+    return `<h3 style="margin-top:12px">Manga effect lines</h3>
+      <div class="seg"><button data-fxk="focus" class="${f.kind === "focus" ? "active" : ""}">Focus lines</button><button data-fxk="speed" class="${f.kind === "speed" ? "active" : ""}">Speed lines</button></div>
+      ${rng("fxDen", "Density", "density", 0, 1, 0.05)}${rng("fxTh", "Thickness", "thickness", 0, 1, 0.05)}
+      ${f.kind === "focus" ? `${rng("fxCl", "Clear area", "clear", 0.05, 0.9, 0.05)}${rng("fxJi", "Ragged edge", "jitter", 0, 1, 0.05)}
+        <div class="row"><span>Center</span><span><b>${Math.round(f.cx * 100)}%, ${Math.round(f.cy * 100)}%</b>
+          <button id="fxPick" class="${S.fxPick === l.id ? "primary" : ""}">${S.fxPick === l.id ? "Click the panel..." : "Pick on the panel"}</button></span></div>`
+        : `${rng("fxAn", "Direction", "angle", -180, 180, 1, "&deg;")}${rng("fxLe", "Length", "length", 0.1, 1, 0.05)}`}
+      <div class="row"><span>Color</span><select id="fxCol"><option value="black" ${f.color === "black" ? "selected" : ""}>black</option>
+        <option value="white" ${f.color === "white" ? "selected" : ""}>white (on dark scenes)</option></select></div>
+      <label class="chk"><input type="checkbox" id="fxBeh" ${f.behind ? "checked" : ""}> Characters stay in front (lines behind them)</label>
+      <div class="btns"><button class="primary" id="fxGo">Add effect lines</button></div>
+      <p class="note">A few seconds, no AI. Makes a new panel layer; this one stays (eye icon). Each run draws new random lines.</p>`;
+  }
+  function wireFx(l) {
+    const set = (k, v) => { l.fx = { ...FX_DEF, ...(l.fx || {}), [k]: v }; save(); };
+    document.querySelectorAll("[data-fxk]").forEach((b) => (b.onclick = () => { set("kind", b.dataset.fxk); renderProps(); }));
+    document.querySelectorAll("#props input[type=range][data-k]").forEach((el) => {
+      el.oninput = (e) => { const b = e.target.parentElement.querySelector("b"); if (b) b.innerHTML = e.target.value + (e.target.dataset.k === "angle" ? "&deg;" : ""); };
+      el.onchange = (e) => set(e.target.dataset.k, +e.target.value); });
+    $("fxCol").onchange = (e) => set("color", e.target.value);
+    $("fxBeh").onchange = (e) => set("behind", e.target.checked);
+    if ($("fxPick")) $("fxPick").onclick = () => { S.fxPick = S.fxPick === l.id ? null : l.id; renderProps(); };
+    $("fxGo").onclick = () => makeFx(l.fxOf ? (S.layers.find((x) => x.id === l.fxOf) || l) : l);
+  }
+  function angleKv(l) {
+    if (!S.scale || !S.scale.camera) return "";
+    const a = viewAngle(l), k = angleOf(l);
+    return `<div class="kv">Camera sees them <b>${k ? ANGLE_LABEL[k] : "about level"}</b> (${a >= 0 ? "+" : ""}${a.toFixed(0)}&deg;)${k ? ": rendered with that angle" : ""}.</div>`;
+  }
+  const CREATURE_POSES = [["standing", "Standing"], ["sitting", "Sitting"], ["lying", "Lying"], ["sleeping", "Sleeping"],
+    ["running", "Running"], ["flying", "Flying"], ["swimming", "Swimming"]];
+  function renderCreatureProps(l) {
+    const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
+    $("props").innerHTML = `<div class="kv">Creature <b>${esc(l.name)}</b> <span class="note">(Library &gt; Creatures)</span></div>
+      <div class="row"><span>Size</span><span><input type="number" id="pH" step="0.05" min="0.05" max="50" value="${l.height_m}"> m tall</span></div>
+      <div class="row"><span>Extra tags</span><input id="pTags" value="${esc(l.tags || "")}" placeholder="e.g. growling, looking at viewer"></div>
+      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}"> <button id="pDice" title="New seed">&#x2684;</button></span></div>
+      <div class="btns"><button id="pFlip">Flip</button></div>
+      ${angleKv(l)}
+      <div class="kv" id="pJob">${jobText(l)}</div>
+      <div class="btns"><button class="primary" id="pRender">Render</button><button class="danger" id="pDel">Delete</button></div>
+      <p class="note">Size comes from the creature's real size (Library), against the scene scale; drag it along the floor.</p>
+      <h3 style="margin-top:12px">Pose</h3>
+      <div class="btns" style="flex-wrap:wrap">${[["", "as in the Library"], ...CREATURE_POSES].map(([id, lb]) =>
+        `<button class="crPose ${(l.cpose || "") === id ? "primary" : ""}" data-p="${id}">${lb}</button>`).join("")}</div>
+      <p class="note">Re-render after changing it. For anything else ("leaping", "rearing up") use Edit by instruction below.</p>
+      <h3 style="margin-top:12px">Rider</h3>
+      ${(() => { const riders = S.layers.filter((x) => x.type === "character" && !x.creature && x.img && x.imgUrl);
+        return l.img ? (riders.length ? `<div class="row"><span>Who</span><select id="crRider">${riders.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select></div>
+          <div class="btns"><button class="primary" id="crRide" ${l.job ? "disabled" : ""}>Seat them on its back (about 2 min)</button></div>
+          <p class="note">Qwen draws the rendered character riding this creature (their render is the reference). The result is a
+            new version of this layer; the character's own layer is hidden.</p>`
+          : `<p class="note">Render a character in this panel first; then it can ride this creature.</p>`)
+          : `<p class="note">Render the creature first.</p>`; })()}
+      ${editUi(l)}`;
+    wireEditUi(l);
+    document.querySelectorAll(".crPose").forEach((b) => (b.onclick = () => { l.cpose = b.dataset.p || ""; renderProps(); renderLayers(); draw(); save(); }));
+    if ($("crRide")) $("crRide").onclick = () => {
+      const r = S.layers.find((x) => x.id === +$("crRider").value); if (!r) return;
+      const q = new URLSearchParams(l.imgUrl.split("?")[1] || ""), rq = new URLSearchParams(r.imgUrl.split("?")[1] || "");
+      // no names in the instruction: Qwen tends to letter them onto the picture (a saddle cloth said "ZZ" in the test)
+      const txt = "Put the person from image 2 on the back of the creature in image 1, riding it: sitting astride, holding on, " +
+        "at a natural size for a human rider. Keep the person exactly as in image 2 (face, hair, clothes, colors) and the creature " +
+        "exactly as in image 1. No text, letters or logos";
+      renderLayer(l, { edit: `rider: ${r.name}`, recipe: ["edit_layer", { subfolder: q.get("subfolder"), filename: q.get("filename"),
+        instruction: txt, seed: Math.floor(Math.random() * 1e9), ref_layer: { subfolder: rq.get("subfolder").replace(/\\/g, "/"), filename: rq.get("filename") },
+        keep_size: true }], after: (lay, oldBox, oldH) => {          // same framing: keep the creature's size, the rider adds height
+          if (oldBox && lay.imgBox) lay.height_m = Math.round(lay.height_m * (lay.imgBox.h / lay.img.height) / (oldBox.h / oldH) * 100) / 100;
+          r.visible = false; lay.rider = r.charId;
+          status(`${r.name} now rides the ${lay.name} (${r.name}'s own layer is hidden; size kept: ${lay.height_m} m incl. rider).`);
+        } });
+    };
+    $("pH").onchange = upd((t) => (l.height_m = Math.max(0.05, +t.value || l.height_m)));
+    $("pTags").onchange = upd((t) => (l.tags = t.value));
+    $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
+    $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
+    $("pFlip").onclick = upd(() => (l.flip = !l.flip));
+    $("pRender").onclick = () => renderLayer(l);
+    $("pDel").onclick = () => deleteSel();
+  }
+  function renderProps() {
+    if (S.mode === "page" && window.CSPages) return window.CSPages.renderProps();
+    const l = S.layers.find((x) => x.id === S.sel);
+    if (l && (l.type === "character" || l.type === "pair")) S.lastFig = l.id;
+    if (!l) { $("props").innerHTML = `<p class="note">Select a layer.</p>`; return; }
+    if (l.type === "panel") {
+      const onCanvas = [...new Set(S.layers.filter((x) => x.type === "character" && !x.creature).map((x) => x.charId))];
+      const fx = l.fix || (l.fix = { prompt: "", character: "", denoise: 0.75 });
+      $("props").innerHTML = `${(l.colorCheck || []).length ? `<div class="kv">Colors after Compose: ${l.colorCheck.map((x) =>
+          `${esc(x.name)} <b style="color:${x.changed ? "#ff8a6a" : "#8fd18f"}">${x.changed ? "changed" : "ok"}</b> (${x.delta})`).join(", ")}</div>` : ""}
+        <div class="kv">Panel <b>${l.w || "?"} x ${l.h || "?"} px</b>${l.parent ? " (fix)" : ""}<br>
+        Hide it (eye) to see and edit the layout below.</div>
+        <div class="btns"><a href="${l.imgUrl}" target="_blank"><button>Open full size</button></a>
+        <button class="danger" id="pDel">Delete</button></div>
+        <h3 style="margin-top:12px">Fix an area (inpaint)</h3>
+        <p class="note">Brush tool (B) paints the area to redo; hold Alt or press E to erase. [ and ] change the size.</p>
+        <div class="row"><span>Brush</span><input type="range" id="fBrush" min="4" max="200" value="${S.brush}"></div>
+        <div class="row"><span>Describe</span><input id="fPrompt" value="${fx.prompt.replace(/"/g, "&quot;")}" placeholder="e.g. black hair, plain wall behind"></div>
+        <div class="row"><span>Character</span><select id="fChar"><option value="">none (background / edges)</option>
+          ${onCanvas.map((c) => `<option value="${c}" ${c === fx.character ? "selected" : ""}>${(charOf(c) || {}).name || c} (use LoRA)</option>`).join("")}
+        </select></div>
+        <div class="row"><span>Strength</span><span><input type="range" id="fDen" min="0.3" max="1" step="0.05" value="${fx.denoise}">
+          <b id="fDenV">${fx.denoise}</b></span></div>
+        <div class="btns"><button class="primary" id="fGo" ${l.fixJob ? "disabled" : ""}>${l.fixJob ? "Working..." : "Inpaint"}</button>
+          <button id="fClear">Clear mask</button></div>
+        <div class="kv" id="fMsg">${l.fixMsg || ""}</div>
+        <p class="note">"none" for background and edge fixes (a character's prompt there draws a new mini person).
+          Pick the character when repainting part of them (hand, hair, face).</p>
+        <h3 style="margin-top:12px">Black &amp; white (manga)</h3>
+        ${bwFields(l.bw || (curPanel() || {}).bw, "lb")}
+        <div class="btns"><button class="primary" id="lbGo">${l.bwOf ? "Redo from the color panel" : "Make B&amp;W version"}</button></div>
+        <p class="note">A few seconds, no AI: ink lines, solid blacks and screentone from this panel. Makes a new panel
+          layer; the color one stays (eye icon). Tune the sliders and run again.</p>
+        ${fxUi(l)}`;
+      $("pDel").onclick = () => deleteSel();
+      $("fBrush").oninput = (e) => { S.brush = +e.target.value; draw(); };
+      $("fPrompt").onchange = (e) => (fx.prompt = e.target.value);
+      $("fChar").onchange = (e) => (fx.character = e.target.value);
+      $("fDen").oninput = (e) => { fx.denoise = +e.target.value; $("fDenV").textContent = fx.denoise; };
+      $("fClear").onclick = () => { clearMask(l); draw(); };
+      $("fGo").onclick = () => inpaintPanel(l);
+      wireFx(l);
+      wireBwFields("lb", () => (l.bw = { ...BW_DEF, ...(l.bw || (curPanel() || {}).bw || {}) }), () => save());
+      $("lbGo").onclick = () => { const src = l.bwOf ? S.layers.find((x) => x.id === l.bwOf) : l;
+        if (!src) { status("The color panel of this B&W layer was deleted."); return; }
+        src.bw = { ...(l.bw || {}) }; makeBw(src); };
+      return;
+    }
+    if (l.type === "plate") {
+      const F = S.scale.floor, ed = !!S.floorEdit;
+      const P = curPanel(), cr = P && P.crop, he = !!S.hzEdit, ce = !!S.cropEdit;
+      $("props").innerHTML = `<div class="kv">Location <b>${S.loc.id}</b><br>View <b>${S.loc.view}</b>, lighting <b>${S.loc.lighting}</b>
+        <br>The plate is never altered; characters are placed on top.</div>
+        <h3 style="margin-top:12px">Framing (this panel)</h3>
+        <div class="seg cn-shots">${SHOTS.map(([id, label]) => `<button data-shot="${id}" class="${(cr ? cr.shot : "full") === id ? "active" : ""}">${label}</button>`).join("")}</div>
+        <div class="row" style="margin-top:6px"><span>Aspect</span><select id="crAspect">${ASPECTS.map(([id, label]) => `<option value="${id}" ${(cr ? cr.aspect : "plate") === id ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+        <div class="kv">${cr ? `Frame <b>${cr.w} x ${cr.h} px</b> (panel ${cr.w * 2} x ${cr.h * 2})${cr.on ? `, on <b>${cr.on}</b>` : ""}` : "The whole plate."}</div>
+        <div class="btns">${cr ? `<button id="crEdit" class="${ce ? "primary" : ""}">${ce ? "Done" : "Move frame"}</button>` : ""}</div>
+        <p class="note">${(() => { const lf = S.layers.find((x) => x.id === S.lastFig); return lf ? `Medium and close-up shots center on <b>${lf.name}</b> (the last character you selected).` : "Select a character first, then come back here: medium and close-up shots center on them."; })()}
+          Make Panel crops the final image to the frame.</p>
+        <h3 style="margin-top:12px">Compose (this panel)</h3>
+        ${(() => { const c = (P && P.compose) || {}; return `
+        <label class="chk"><input type="checkbox" id="cmOn" ${c.on ? "checked" : ""}> Compose with Qwen at Make Panel</label>
+        ${c.on ? `<textarea id="cmTxt" rows="3" style="width:100%;margin-top:4px" placeholder="What happens (optional), e.g. Iris and Dorian talk, Ichigo waves at them">${esc(c.text || "")}</textarea>
+        <div class="row"><span>Background</span><select id="cmBg"><option value="" ${c.keep == null ? "selected" : ""}>auto</option>
+          <option value="1" ${c.keep === true ? "selected" : ""}>keep exactly</option><option value="0" ${c.keep === false ? "selected" : ""}>let Qwen redraw</option></select></div>
+        <div class="row"><span>Shadows</span><select id="cmSh">${[["soft", "soft (lighter)"], ["normal", "normal"], ["strong", "strong (as Qwen draws them)"]].map(([v, lb]) =>
+          `<option value="${v}" ${(c.shadows || "normal") === v ? "selected" : ""}>${lb}</option>`).join("")}</select></div>
+        <div class="row"><span>Image 2</span><select id="cmRef"><option value="">none</option>${(S.editRefs || []).map((r) =>
+          `<option value="${r.kind}/${r.id}" ${c.ref === r.kind + "/" + r.id ? "selected" : ""}>${esc(r.kind)}: ${esc(r.name)}</option>`).join("")}</select></div>
+        <label class="chk"><input type="checkbox" id="cmRes" ${c.restore ? "checked" : ""}> Identity passes with each character's render (experimental: may zoom in)</label>` : ""}
+        <p class="note">${c.on ? "Make Panel draws the placed characters into the scene as one picture (shadows, contact, the action above), about 2.5 min more. Use names: each is tagged with where that character stands. Auto background: kept exactly when there is no action text." :
+          "Off: characters are pasted and their edges blended (fast). On: Qwen redraws them into the scene, so they can touch, turn or gesture."}</p>`; })()}
+        <h3 style="margin-top:12px">Detail passes (this panel)</h3>
+        <label class="chk"><input type="checkbox" id="hdOn" ${!P || P.hands !== false ? "checked" : ""}> Fix hands (each character's hands, with their LoRA; about +15 s per character)</label>
+        <h3 style="margin-top:12px">Black &amp; white (this panel)</h3>
+        <label class="chk"><input type="checkbox" id="bwOn" ${P && P.bw && P.bw.on ? "checked" : ""}> Make Panel outputs black &amp; white (manga)</label>
+        ${P && P.bw && P.bw.on ? bwFields(P.bw, "pb") : ""}
+        <p class="note">The color version is saved too. Finished panels also have a "Make B&amp;W version" button.</p>
+        <h3 style="margin-top:12px">Horizon</h3>
+        <div class="kv">${S.scale.horizon_y != null ? `y <b>${Math.round(S.scale.horizon_y)} px</b> (${S.scale.horizon_edited ? "set by hand" : "from the scale spots"})` : "none"}</div>
+        <div class="btns"><button id="hzEdit" class="${he ? "primary" : ""}">${he ? "Done" : "Drag horizon"}</button>
+          ${S.scale.horizon_edited ? `<button id="hzReset">Reset to auto</button>` : ""}</div>
+        <div class="row"><span>Horizon y</span><span><input type="number" id="hzY" step="10" value="${S.scale.horizon_y != null ? Math.round(S.scale.horizon_y) : ""}"> px</span></div>
+        <p class="note">${he ? (S.scale.camera ? "Drag the yellow line: it sets how much the camera tilts." : "Drag the yellow line. People near the bottom keep their size; everyone resizes with depth as you move it.") :
+          "Eye level of the camera. Shots from above can have it above the picture (negative y), shots from below under it: type the value."}</p>
+        <h3 style="margin-top:12px">Camera height</h3>
+        <div class="row"><span>Camera</span><select id="camPre"><option value="">Auto${S.scale.camera_auto_m ? ` (~${S.scale.camera_auto_m} m, eye level)` : ""}</option>
+          ${CAMS.map(([v, lb]) => `<option value="${v}" ${S.scale.camera && +v === S.scale.camera.height_m ? "selected" : ""}>${lb}</option>`).join("")}
+          ${S.scale.camera && !CAMS.some(([v]) => +v === S.scale.camera.height_m) ? `<option value="${S.scale.camera.height_m}" selected>Custom (${S.scale.camera.height_m} m)</option>` : ""}</select></div>
+        ${S.scale.camera ? `<div class="row"><span>Height</span><span><input type="number" id="camH" step="0.1" min="0.05" value="${S.scale.camera.height_m}"> m</span></div>
+        <div class="row"><span>Lens</span><span><input type="number" id="camF" step="5" min="10" max="120" value="${S.scale.camera.fov_deg}"> &deg; (tall side)</span></div>
+        <div class="kv">Tilt <b>${(() => { const H = S.scale.height, f = H / 2 / Math.tan(S.scale.camera.fov_deg * Math.PI / 360); const t = Math.atan((H / 2 - S.scale.horizon_y) / f) * 180 / Math.PI; return Math.abs(t) < 1 ? "level" : `${Math.abs(t).toFixed(0)}&deg; ${t > 0 ? "down" : "up"}`; })()}</b> (from the horizon)</div>` : ""}
+        <p class="note">${S.scale.camera ? "Characters get their size from the camera height and the horizon: a high camera makes everyone smaller toward the bottom; a low one makes them tower. Wider lens = stronger effect of the tilt." :
+          "Auto assumes the camera is at eye level. For shots from above or below, pick a height that matches the picture."}</p>
+        ${S.scale.made_from ? `<h3 style="margin-top:12px">This view's lightings</h3>
+          ${(S.scale.lightings || []).map((lt) => `<div class="row"><span>${esc(lt)}</span><span>${(S.scale.plates || []).includes(lt)
+            ? "ready" : `<button class="vlMake" data-lt="${esc(lt)}" ${S.vlJob ? "disabled" : ""}>${S.vlJob === lt ? "Working..." : "Make (about 2 min)"}</button>`}</span></div>`).join("")}
+          <p class="note">Made from "${esc(S.scale.made_from.view)}" with a camera move. Another lighting = the same move on that
+            lighting's picture; the new areas are drawn to match this view's existing picture.</p>` : ""}
+        <h3 style="margin-top:12px">New camera angle</h3>
+        ${NEWCAM.map(([k, lb, mn, mx, st, u]) => `<div class="row"><span>${lb}</span><span><input type="range" id="nc_${k}" min="${mn}" max="${mx}" step="${st}" value="${(S.newCam || {})[k] || 0}">
+          <b>${(S.newCam || {})[k] || 0}</b> ${u}</span></div>`).join("")}
+        <div class="btns"><button class="primary" id="ncGo">Preview</button><button id="ncReset">Reset</button>
+          <button id="ncPic" title="A photo, sketch or render of the same place, from another angle">Add a picture as a view...</button></div>
+        <p class="note">Moves the camera inside this location using its depth map: same room, same style, from another angle
+          (turn, tilt, step in, step aside, go higher). The preview is instant; the AI then draws what the old camera never saw.
+          Small moves look best. Saved as a new view.</p>
+        <h3 style="margin-top:12px">Focal points (${(S.scale.focal || []).length})</h3>
+        <div class="btns"><button id="fcAdd" class="${S.focalAdd ? "primary" : ""}">${S.focalAdd ? "Click the canvas..." : "Add focal point"}</button>
+          ${(S.scale.focal || []).length ? `<button id="fcClear">Clear</button>` : ""}</div>
+        <p class="note">Where the eye should go in this view (composition guides, shown with Spots).</p>
+        <h3 style="margin-top:12px">Floor (where people can stand)</h3>
+        <div class="kv">${F ? `${F.length} points, ${S.scale.floor_auto ? `auto-detected${S.scale.has_depth ? " (color + depth)" : " (color only)"}` : "edited"}` : "none detected: crowds can go anywhere"}</div>
+        <div class="btns"><button id="flEdit" class="${ed ? "primary" : ""}" ${S.floorPaint ? "disabled" : ""}>${ed ? "Done editing" : "Edit points"}</button>
+          <button id="flPaint" class="${S.floorPaint ? "primary" : ""}" ${ed ? "disabled" : ""}>${S.floorPaint ? "Painting..." : "Paint floor"}</button>
+          ${ed ? `<button id="flSave">Save</button>` : ""}<button id="flAuto">Auto-detect</button></div>
+        ${S.floorPaint ? `<div class="seg" style="margin-top:6px"><button id="fpAdd" class="${S.floorPaint.erase ? "" : "active"}">Add floor</button>
+          <button id="fpErase" class="${S.floorPaint.erase ? "active" : ""}">Erase</button></div>
+          <div class="row"><span>Brush</span><input type="range" id="fpSize" min="6" max="300" value="${S.brush}"></div>
+          <div class="btns"><button class="primary" id="fpSave">Save floor</button><button id="fpCancel">Cancel</button></div>
+          <p class="note">Paint where people can stand; Erase (or hold Alt) removes. [ and ] change the brush. Saved as one
+            outline: if the painting has separate pieces, the biggest one is kept.</p>` : ""}
+        ${ed ? `<p class="note">Drag the points. Double-click an edge to add a point; right-click a point to remove it. Keep
+          the outline on the floor's edge where it meets the walls (baseboards).</p>` : `<p class="note">Crowds only place people
+          whose feet and footprint are on the floor, with some space from the walls. Characters dragged off the floor get a
+          warning.</p>`}`;
+      $("flEdit").onclick = () => {
+        if (ed) { S.floorEdit = null; saveFloor(); }
+        else { S.floorEdit = { pts: (F || [[S.scale.width * 0.1, S.scale.height * 0.98], [S.scale.width * 0.9, S.scale.height * 0.98],
+          [S.scale.width * 0.6, S.scale.height * 0.6], [S.scale.width * 0.4, S.scale.height * 0.6]]).map((p) => p.slice()) };
+          S.scale.floor = S.floorEdit.pts; $("showFloor").checked = true; }
+        renderProps(); draw();
+      };
+      if ($("flSave")) $("flSave").onclick = () => saveFloor();
+      $("flPaint").onclick = () => { if (S.floorPaint) return; startFloorPaint(); renderProps(); draw(); };
+      if ($("fpAdd")) { $("fpAdd").onclick = () => { S.floorPaint.erase = false; renderProps(); };
+        $("fpErase").onclick = () => { S.floorPaint.erase = true; renderProps(); };
+        $("fpSize").oninput = (e) => { S.brush = +e.target.value; draw(); };
+        $("fpSave").onclick = () => saveFloorPaint();
+        $("fpCancel").onclick = () => { S.floorPaint = null; renderProps(); draw(); }; }
+      $("fcAdd").onclick = () => { S.focalAdd = !S.focalAdd; $("showSpots").checked = true; renderProps(); draw(); };
+      if ($("fcClear")) $("fcClear").onclick = () => { S.scale.focal = []; saveFocal(); };
+      $("flAuto").onclick = () => saveFloor(true);
+      document.querySelectorAll("[data-shot]").forEach((b) => b.onclick = () => setFraming(b.dataset.shot, $("crAspect").value));
+      $("crAspect").onchange = (e) => setFraming(cr ? cr.shot : "wide", e.target.value, !!cr);
+      if ($("crEdit")) $("crEdit").onclick = () => { S.cropEdit = !S.cropEdit; renderProps(); draw(); };
+      const cmSet = (f) => { const Pn = curPanel(); if (!Pn) return; Pn.compose = Pn.compose || {}; f(Pn.compose); save(); };
+      $("hdOn").onchange = (e) => { const Pn = curPanel(); if (Pn) { Pn.hands = e.target.checked; save(); } };
+      $("bwOn").onchange = (e) => { const Pn = curPanel(); if (!Pn) return; Pn.bw = { ...BW_DEF, ...(Pn.bw || {}), on: e.target.checked }; save(); renderProps(); };
+      wireBwFields("pb", () => curPanel().bw, () => save());
+      $("cmOn").onchange = (e) => { cmSet((c) => (c.on = e.target.checked)); renderProps(); };
+      if ($("cmTxt")) $("cmTxt").onchange = (e) => cmSet((c) => (c.text = e.target.value));
+      if ($("cmBg")) $("cmBg").onchange = (e) => cmSet((c) => (c.keep = e.target.value === "" ? null : e.target.value === "1"));
+      if ($("cmRes")) $("cmRes").onchange = (e) => cmSet((c) => (c.restore = e.target.checked));
+      if ($("cmSh")) $("cmSh").onchange = (e) => cmSet((c) => (c.shadows = e.target.value));
+      if ($("cmRef")) { if (!S.editRefs) loadEditRefs().then(() => renderProps()); $("cmRef").onchange = (e) => cmSet((c) => (c.ref = e.target.value)); }
+      NEWCAM.forEach(([k]) => { const el = $("nc_" + k);
+        el.oninput = (e) => { S.newCam = { ...(S.newCam || {}), [k]: +e.target.value }; e.target.parentElement.querySelector("b").textContent = e.target.value; }; });
+      $("ncGo").onclick = () => previewAngle();
+      $("ncPic").onclick = () => pictureAsView();
+      document.querySelectorAll(".vlMake").forEach((b) => (b.onclick = () => makeViewLighting(b.dataset.lt)));
+      $("ncReset").onclick = () => { S.newCam = {}; renderProps(); };
+      $("hzEdit").onclick = () => { S.hzEdit = !S.hzEdit; if (S.hzEdit) $("showHorizon").checked = true; renderProps(); draw(); };
+      if ($("hzReset")) $("hzReset").onclick = () => saveHorizon(null);
+      $("hzY").onchange = (e) => { const v = e.target.value === "" ? null : +e.target.value; if (v == null || isFinite(v)) saveHorizon(v); };
+      $("camPre").onchange = (e) => saveCamera(e.target.value === "" ? null : +e.target.value, (S.scale.camera || {}).fov_deg || 50);
+      if ($("camH")) $("camH").onchange = (e) => saveCamera(Math.max(0.05, +e.target.value || S.scale.camera.height_m), S.scale.camera.fov_deg);
+      if ($("camF")) $("camF").onchange = (e) => saveCamera(S.scale.camera.height_m, Math.max(10, Math.min(120, +e.target.value || 50)));
+      return;
+    }
+    if (l.type === "pair") return renderPairProps(l);
+    if (l.type === "crowd") return renderCrowdProps(l);
+    if (l.creature) return renderCreatureProps(l);
+    const c = charOf(l.charId) || { outfits: [] };
+    const b = charBox(l);
+    const poses = S.bank.poses.map((p) => `<option ${p === l.pose ? "selected" : ""}>${p}</option>`).join("");
+    const outfits = c.outfits.map((o) => `<option ${o === l.outfit ? "selected" : ""}>${o}</option>`).join("");
+    $("props").innerHTML = `
+      <div class="row"><span>Character</span><b>${c.name || l.charId}</b></div>
+      <div class="row"><span>Height</span><input type="number" step="0.01" id="pH" value="${l.height_m}"> </div>
+      <div class="row"><span>Outfit</span><select id="pOut">${outfits}</select></div>
+      <div class="row"><span>Items</span><select id="pItems"><option value="(inventory)" ${l.items == null || l.items === "(inventory)" ? "selected" : ""}>
+        their usual items</option><option value="" ${l.items === "" ? "selected" : ""}>none</option></select></div>
+      <div class="row"><span>Colors</span><input id="pCol" value="${(l.colors || "").replace(/"/g, "&quot;")}" placeholder="top=forest green, skirt=beige"></div>
+      <div class="row"><span>Pose</span><span><select id="pPose">${poses}</select> <button id="pPoseGal" title="All poses as pictures: groups, favourites, search">Gallery...</button> <button id="pPoseImg" title="Take the pose from any picture (photo, manga page, screenshot)">From picture...</button></span></div>
+      <div class="row"><span>Face toward</span><select id="pFace">${["none", "left", "right"].map((v) =>
+        `<option ${v === l.face ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      <div class="row"><span>Feet x, y</span><span><input type="number" id="pX" value="${Math.round(l.x)}">
+        <input type="number" id="pY" value="${Math.round(l.y)}"></span></div>
+      <div class="row"><span>Auto scale</span><label class="chk"><input type="checkbox" id="pAuto" ${l.autoScale ? "checked" : ""}>
+        from height + depth</label></div>
+      ${angleKv(l)}
+      ${l.autoScale ? `<div class="kv">On canvas: <b>${Math.round(b.h)} px</b> tall (1 m = ${Math.round(b.h / l.height_m)} px at this depth).
+        Drag the square on top of the head to size by eye.</div>`
+      : `<div class="row"><span>Size by hand</span><span><input type="number" id="pPx" min="8" value="${Math.round(l.h)}"> px</span></div>
+        <div class="btns"><button id="pFitCam" title="Work out the camera height from this character's size, then size everyone from it">Fit camera to this size</button></div>
+        <p class="note">Sized by hand. <b>Fit camera</b> makes this the scale for the whole view (all auto-scaled characters and crowds follow).</p>`}
+      ${(l.history || []).length > 1 ? `<div class="row"><span>Version</span><select id="pVer">${l.history.map((h, i) =>
+        `<option value="${i}" ${h.imgUrl === l.imgUrl ? "selected" : ""}>v${i + 1}: ${h.spec.edit ? "edit: " + esc(h.spec.edit.slice(0, 40)) : `seed ${h.spec.seed}, ${h.spec.pose}`}</option>`).join("")}</select></div>` : ""}
+      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
+        <button id="pDice" title="New seed">&#x1F3B2;</button></span></div>
+      <div class="row"><span>Extra tags</span><input id="pTags" value="${(l.tags || "").replace(/"/g, "&quot;")}" placeholder="e.g. smile, holding phone"></div>
+      <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render"}</button>
+        <button id="pFlip">Flip</button><button class="danger" id="pDel">Delete</button></div>
+      <div class="kv" id="pJob">${jobText(l)}</div>
+      ${pairUi(l)}
+      ${editUi(l)}`;
+    const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
+    wirePairUi(l); wireEditUi(l);
+    $("pH").onchange = upd((t) => (l.height_m = Math.max(0.3, +t.value || l.height_m)));
+    $("pOut").onchange = upd((t) => (l.outfit = t.value));
+    $("pPose").onchange = upd((t) => (l.pose = t.value));
+    $("pPoseImg").onclick = () => poseFromPicture(l);
+    $("pPoseGal").onclick = () => poseGallery(l);
+    $("pFace").onchange = upd((t) => (l.face = t.value));
+    $("pX").onchange = upd((t) => (l.x = +t.value));
+    $("pY").onchange = upd((t) => (l.y = +t.value));
+    $("pAuto").onchange = upd((t) => { if (!t.checked) l.h = charBox(l).h; l.autoScale = t.checked; });
+    if ($("pPx")) $("pPx").onchange = upd((t) => (l.h = Math.max(8, +t.value || l.h)));
+    if ($("pFitCam")) $("pFitCam").onclick = () => fitCamera(l);
+    $("pFlip").onclick = upd(() => (l.flip = !l.flip));
+    $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
+    $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
+    $("pTags").onchange = upd((t) => (l.tags = t.value));
+    $("pCol").onchange = upd((t) => (l.colors = t.value));
+    $("pItems").onchange = upd((t) => (l.items = t.value));
+    $("pRender").onclick = () => renderLayer(l);
+    if ($("pVer")) $("pVer").onchange = async (e) => {
+      const h = l.history[+e.target.value];
+      await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
+      l.renderedSpec = h.spec; Object.assign(l, { outfit: h.spec.outfit, colors: h.spec.colors, pose: h.spec.pose,
+        face: h.spec.face, seed: h.spec.seed, tags: h.spec.tags });
+      renderProps(); renderLayers(); draw(); save();
+    };
+    $("pDel").onclick = () => deleteSel();
+  }
+
+  function renderScene() {
+    const s = S.scale; if (!s) return;
+    const mm = (px) => (px / S.dpi * 25.4).toFixed(0);
+    const tip = (s.camera ? `Camera ${s.camera.height_m} m high: a ${s.reference_height_m.toFixed(2)} m person is ` : `Scale is fitted from the location's spots: a ${s.reference_height_m.toFixed(2)} m person is `) +
+      `${Math.round(bodyPx(s.height * 0.9))} px tall near the bottom and shrinks toward the horizon.`;
+    $("scene").innerHTML = `
+      <label title="Plate size (set by the location's picture)">Canvas <b>${s.width} x ${s.height} px</b></label><span class="sep"></span>
+      <label title="How big the final panel prints at this resolution (Make Panel output: 2x the canvas, ${s.width * 2} x ${s.height * 2} px)">Print size @ <input type="number" id="sDpi" value="${S.dpi}"> DPI =
+        <b>${mm(s.width * 2)} x ${mm(s.height * 2)} mm</b></label><span class="sep"></span>
+      <label title="${tip} Character heights are compared to this person.">Scale <b>${s.reference_height_m.toFixed(2)} m person</b></label><span class="sep"></span>
+      <label title="Eye level of the camera, in plate pixels from the top">Horizon <b>${s.horizon_y !== null ? "y " + Math.round(s.horizon_y) : "n/a"}</b></label><span class="sep"></span>
+      <label class="chk" title="Nearer characters (lower on the floor) are drawn in front"><input type="checkbox" id="sAuto" ${S.autoDepth ? "checked" : ""}> Auto depth</label>`;
+    $("sDpi").onchange = (e) => { S.dpi = Math.max(1, +e.target.value || 300); renderScene(); };
+    $("sAuto").onchange = (e) => { S.autoDepth = e.target.checked; renderLayers(); draw(); };
+  }
+
+  // ---------- view ----------
+  function resize() {
+    const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    cv.width = r.width * d; cv.height = r.height * d; ctx.setTransform(d, 0, 0, d, 0, 0); draw();
+  }
+  function fit() {
+    const [FW, FH] = contentSize();
+    if (!FW) return;
+    const r = cv.getBoundingClientRect(), m = 30;
+    if (r.width < 2 * m + 20 || r.height < 2 * m + 20) return;            // stage hidden (Assets mode)
+    const z = Math.min((r.width - 2 * m) / FW, (r.height - 2 * m) / FH);
+    S.view = { z, x: (r.width - FW * z) / 2, y: (r.height - FH * z) / 2 };
+    $("zoomInfo").textContent = Math.round(z * 100) + "%"; draw();
+  }
+  function contentSize() {
+    return S.mode === "page" && window.CSPages ? window.CSPages.size() : S.scale ? [S.scale.width, S.scale.height] : [0, 0];
+  }
+  const zoomBy = (f) => { const r = cv.getBoundingClientRect(); zoomAt(f, r.width / 2, r.height / 2); };
+  function zoomAt(f, sx, sy) {
+    const [px, py] = toPlate(sx, sy);
+    S.view.z = Math.min(8, Math.max(0.05, S.view.z * f));
+    S.view.x = sx - px * S.view.z; S.view.y = sy - py * S.view.z;
+    $("zoomInfo").textContent = Math.round(S.view.z * 100) + "%"; draw();
+  }
+
+  // ---------- drawing ----------
+  function drawRendered(l, sel) {
+    const b = charBox(l), B = l.imgBox, k = b.h / B.h, z = S.view.z;
+    const [fx, fy] = toScreen(l.x, l.y);
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,.28)";                                   // provisional contact shadow (M3 replaces it)
+    ctx.beginPath(); ctx.ellipse(fx, fy, b.w * z * 0.45, Math.max(2, b.h * z * 0.018), 0, 0, 7); ctx.fill();
+    ctx.translate(fx, fy); ctx.transform(1, 0, -leanOf(l), 1, 0, 0); ctx.translate(0, -B.y1 * k * z);
+    if (l.flip) ctx.scale(-1, 1);
+    ctx.drawImage(l.img, -B.feetX * k * z, 0, l.img.width * k * z, l.img.height * k * z);
+    ctx.restore();
+    if (sel) {
+      const [x, y] = toScreen(b.x, b.y);
+      ctx.strokeStyle = "#4a9eff"; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+      ctx.strokeRect(x - 3, y - 3, b.w * z + 6, b.h * z + 6); ctx.setLineDash([]);
+      drawSizeHandle(l);
+    }
+    if (l.job) drawBadge(l, "rendering " + Math.round((Date.now() - l.job.t0) / 1000) + "s");
+    else if (stale(l)) drawBadge(l, "changed since render");
+    else if (!onFloor(l.x, l.y)) drawBadge(l, "feet off the floor");
+  }
+
+  function drawBadge(l, text) {
+    const b = charBox(l), [x, y] = toScreen(b.x + b.w / 2, b.y);
+    ctx.font = "11px Segoe UI, sans-serif"; ctx.textAlign = "center";
+    const tw = ctx.measureText(text).width + 10;
+    ctx.fillStyle = l.job ? "rgba(47,111,184,.9)" : "rgba(160,110,20,.9)"; ctx.fillRect(x - tw / 2, y - 38, tw, 16);
+    ctx.fillStyle = "#fff"; ctx.fillText(text, x, y - 26);
+  }
+
+  function sizeHandleAt(l) { const b = charBox(l), [x, y] = toScreen(b.x + b.w / 2, b.y); return [x, y - 3]; }
+  function drawSizeHandle(l) {
+    if (l.locked || l.type !== "character") return;
+    const [hx, hy] = sizeHandleAt(l);
+    ctx.save(); ctx.fillStyle = "#fff"; ctx.strokeStyle = "#4a9eff"; ctx.lineWidth = 1.5;
+    ctx.fillRect(hx - 5, hy - 5, 10, 10); ctx.strokeRect(hx - 5, hy - 5, 10, 10); ctx.restore();
+  }
+  function drawFigure(l, sel) {
+    if (l.img && l.imgBox) return drawRendered(l, sel);
+    const b = charBox(l), col = colorOf(l.charId);
+    const [x, y] = toScreen(b.x, b.y), w = b.w * S.view.z, h = b.h * S.view.z;
+    const head = h * 0.13;
+    ctx.save();
+    { const [fx, fy] = toScreen(l.x, l.y); ctx.translate(fx, fy); ctx.transform(1, 0, -leanOf(l), 1, 0, 0); ctx.translate(-fx, -fy); }
+    ctx.globalAlpha = 0.82;
+    ctx.fillStyle = "rgba(0,0,0,.35)";                                   // contact shadow
+    ctx.beginPath(); ctx.ellipse(x + w / 2, y + h, w * 0.7, Math.max(2, h * 0.02), 0, 0, 7); ctx.fill();
+    ctx.fillStyle = col; ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(x + w / 2, y + head * 0.55, head * 0.5, 0, 7); ctx.fill(); ctx.stroke();      // head
+    const bw = w * 0.85, bx = x + (w - bw) / 2;
+    ctx.beginPath(); ctx.roundRect(bx, y + head * 1.12, bw, h * 0.42, w * 0.2); ctx.fill(); ctx.stroke(); // torso
+    ctx.beginPath(); ctx.roundRect(bx + bw * 0.08, y + head * 1.12 + h * 0.40, bw * 0.38, h - head * 1.12 - h * 0.40, 3);
+    ctx.roundRect(bx + bw * 0.54, y + head * 1.12 + h * 0.40, bw * 0.38, h - head * 1.12 - h * 0.40, 3); ctx.fill(); ctx.stroke();
+    if (l.face && l.face !== "none") {                                    // facing arrow
+      const dir = l.face === "right" ? 1 : -1, ax = x + w / 2, ay = y + head * 0.55;
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.beginPath();
+      ctx.moveTo(ax, ay); ctx.lineTo(ax + dir * head * 1.1, ay); ctx.lineTo(ax + dir * head * 0.8, ay - head * 0.25);
+      ctx.moveTo(ax + dir * head * 1.1, ay); ctx.lineTo(ax + dir * head * 0.8, ay + head * 0.25); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    if (sel) { ctx.strokeStyle = "#4a9eff"; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]); ctx.strokeRect(x - 3, y - 3, w + 6, h + 6); ctx.setLineDash([]); }
+    if (sel) drawSizeHandle(l);
+    const c = charOf(l.charId);
+    ctx.font = "12px Segoe UI, sans-serif"; ctx.textAlign = "center";
+    const label = l.type === "pair" ? `${l.name} · ${l.pair}` : `${c ? c.name : l.charId} · ${l.height_m.toFixed(2)} m`;
+    const tw = ctx.measureText(label).width + 10;
+    ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(x + w / 2 - tw / 2, y - 20, tw, 16);
+    ctx.fillStyle = "#fff"; ctx.fillText(label, x + w / 2, y - 8);
+    ctx.restore();
+    if (l.job) drawBadge(l, "rendering " + Math.round((Date.now() - l.job.t0) / 1000) + "s");
+    else if (!onFloor(l.x, l.y)) drawBadge(l, "feet off the floor");
+  }
+
+  async function saveFocal() {
+    await fetch(`/comic/api/location/${S.loc.id}/focal`, { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: S.loc.view, lighting: S.loc.lighting, points: S.scale.focal || [] }) });
+    renderProps(); draw();
+  }
+  async function ensureDepth(force) {          // depth map of this view -> floor detection also finds floor around furniture
+    if (!S.loc || (!force && (S.scale.has_depth || !S.scale.floor_auto))) return false;
+    const key = S.loc.id + "/" + S.loc.view;
+    S.depthTried = S.depthTried || {};
+    if (!force && S.depthTried[key]) return false;
+    S.depthTried[key] = true;
+    try {
+      status("Finding the floor (depth map)...");
+      const im = await runRecipe("location_depth", { location: S.loc.id, view: S.loc.view, lighting: S.loc.lighting }, (m) => status("Depth: " + m));
+      const u = new URL(im.url, location.origin);
+      const r = await fetch(`/comic/api/location/${S.loc.id}/depth`, { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ view: S.loc.view, subfolder: u.searchParams.get("subfolder").replace(/\\/g, "/"), filename: u.searchParams.get("filename") }) }).then((x) => x.json());
+      if (r.error) throw new Error(r.error);
+      const q = new URLSearchParams({ view: S.loc.view, lighting: S.loc.lighting });
+      const sc = await api(`/comic/api/location/${S.loc.id}?${q}`);
+      if (S.loc.id + "/" + S.loc.view !== key) return true;            // switched location meanwhile
+      S.scale.floor = sc.floor; S.scale.floor_auto = sc.floor_auto; S.scale.has_depth = sc.has_depth;
+      S.layers.filter((l) => l.type === "crowd").forEach((l) => { l._pkey = null; crowdPreview(l); });
+      status("Floor detected with the depth map (also between and under furniture).");
+      renderProps(); draw();
+      return true;
+    } catch (err) { status("Depth map failed: " + err.message + " (the color-based floor is kept)"); return false; }
+  }
+  async function saveFloor(auto) {
+    const pts = auto ? null : (S.floorEdit ? S.floorEdit.pts : S.scale.floor);
+    S.floorEdit = null;
+    const r = await fetch(`/comic/api/location/${S.loc.id}/floor`, { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: S.loc.view, lighting: S.loc.lighting, points: pts }) });
+    if (!r.ok) { status("Saving the floor failed"); return; }
+    const q = new URLSearchParams({ view: S.loc.view, lighting: S.loc.lighting });
+    const sc = await api(`/comic/api/location/${S.loc.id}?${q}`);
+    S.scale.floor = sc.floor; S.scale.floor_auto = sc.floor_auto; S.scale.has_depth = sc.has_depth;
+    S.layers.filter((l) => l.type === "crowd").forEach((l) => { l._pkey = null; crowdPreview(l); });   // re-plan crowds
+    status(auto ? `Floor re-detected from the plate${sc.has_depth ? " and its depth map" : ""}.` : "Floor saved for this view.");
+    renderProps(); draw();
+    if (auto && !sc.has_depth) ensureDepth(true);
+  }
+  function startFloorPaint() {                // mask at half the plate size, starting from the current floor outline
+    const c = document.createElement("canvas"), k = 0.5;
+    c.width = Math.round(S.scale.width * k); c.height = Math.round(S.scale.height * k);
+    const g = c.getContext("2d"), F = S.scale.floor;
+    if (F && F.length >= 3) { g.fillStyle = "#fff"; g.beginPath(); F.forEach(([x, y], i) => (i ? g.lineTo(x * k, y * k) : g.moveTo(x * k, y * k))); g.closePath(); g.fill(); }
+    S.floorPaint = { c, k, erase: false, tint: null };
+    $("showFloor").checked = true;
+  }
+  function paintFloor(px, py, last, erase) {
+    const P = S.floorPaint, g = P.c.getContext("2d"), r = (S.brush / 2) / S.view.z * P.k;
+    g.globalCompositeOperation = erase ? "destination-out" : "source-over";
+    g.strokeStyle = g.fillStyle = "#fff"; g.lineCap = "round"; g.lineWidth = r * 2;
+    if (last) { g.beginPath(); g.moveTo(last[0] * P.k, last[1] * P.k); g.lineTo(px * P.k, py * P.k); g.stroke(); }
+    g.beginPath(); g.arc(px * P.k, py * P.k, r, 0, 7); g.fill();
+    P.tint = null;
+  }
+  async function saveFloorPaint() {
+    const P = S.floorPaint; if (!P) return;
+    const out = document.createElement("canvas"); out.width = P.c.width; out.height = P.c.height;
+    const g = out.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, out.width, out.height); g.drawImage(P.c, 0, 0);
+    const r = await fetch(`/comic/api/location/${S.loc.id}/floor_mask`, { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: S.loc.view, lighting: S.loc.lighting, png: out.toDataURL("image/png") }) }).then((x) => x.json());
+    if (r.error) { status("Floor: " + r.error); return; }
+    S.floorPaint = null;
+    const q = new URLSearchParams({ view: S.loc.view, lighting: S.loc.lighting });
+    const sc = await api(`/comic/api/location/${S.loc.id}?${q}`);
+    S.scale.floor = sc.floor; S.scale.floor_auto = sc.floor_auto;
+    S.layers.filter((l) => l.type === "crowd").forEach((l) => { l._pkey = null; crowdPreview(l); });
+    renderProps(); draw();
+    status(`Floor saved (${r.points} points)${r.dropped ? `; ${r.dropped} separate piece(s) left out: the floor is one area` : ""}.`);
+  }
+  function floorHandle(sx, sy) {
+    const P = S.floorEdit.pts;
+    return P.findIndex(([x, y]) => { const [a, b] = toScreen(x, y); return Math.abs(a - sx) < 7 && Math.abs(b - sy) < 7; });
+  }
+
+  function draw() { drawMain(); drawMinimap(); }
+
+  // ---------- minimap: the whole plate/page with the visible area; click or drag to move there ----------
+  let mmOn = LS.get("minimap", "1") === "1";
+  const mmc = $("mmCanvas"), mg = mmc.getContext("2d");
+  function toggleMinimap(on) {
+    mmOn = on == null ? !mmOn : on; LS.set("minimap", mmOn ? "1" : "0");
+    $("minimap").classList.toggle("hidden", !mmOn); $("mMinimap").classList.toggle("cur", mmOn); draw();
+  }
+  function drawMinimap() {
+    if (!mmOn) return;
+    const [FW, FH] = contentSize(); if (!FW) return;
+    const k = Math.min(200 / FW, 150 / FH), w = Math.max(1, Math.round(FW * k)), h = Math.max(1, Math.round(FH * k)), d = window.devicePixelRatio || 1;
+    if (mmc.width !== Math.round(w * d) || mmc.height !== Math.round(h * d)) {
+      mmc.width = Math.round(w * d); mmc.height = Math.round(h * d); mmc.style.width = w + "px"; mmc.style.height = h + "px";
+      $("minimap").style.width = Math.max(w + 10, 190) + "px";
+    }
+    mg.setTransform(d, 0, 0, d, 0, 0); mg.clearRect(0, 0, w, h);
+    if (S.mode === "page" && window.CSPages) window.CSPages.drawThumb(mg, k);
+    else {
+      mg.fillStyle = "#333"; mg.fillRect(0, 0, w, h);
+      if (S.plate) mg.drawImage(S.plate, 0, 0, w, h);
+      for (const l of orderedLayers()) {
+        if (!l.visible || l.type === "plate") continue;
+        if (l.type === "panel") { if (l.img) { const pr = panelRect(l); mg.drawImage(l.img, pr.x * k, pr.y * k, pr.w * k, pr.h * k); } continue; }
+        if (l.type === "crowd") {
+          if (l.img) { mg.drawImage(l.img, 0, 0, w, h); continue; }
+          const [x0, y0, x1, y1] = l.region; mg.fillStyle = "rgba(170,180,195,.45)"; mg.fillRect(x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k); continue;
+        }
+        const b = charBox(l);
+        if (l.img && l.imgBox) {                     // the rendered figure, placed like drawRendered does
+          const B = l.imgBox, s = (b.h / B.h) * k;
+          mg.save(); mg.translate(l.x * k, l.y * k - B.y1 * s); if (l.flip) mg.scale(-1, 1);
+          mg.drawImage(l.img, -B.feetX * s, 0, l.img.width * s, l.img.height * s); mg.restore();
+        } else {
+          mg.globalAlpha = 0.85; mg.fillStyle = colorOf(l.charId || (l.a && l.a.charId) || "pair");
+          mg.fillRect(b.x * k, b.y * k, Math.max(1.5, b.w * k), Math.max(2, b.h * k)); mg.globalAlpha = 1;
+        }
+      }
+    }
+    const r = cv.getBoundingClientRect(), [ax, ay] = toPlate(0, 0), [bx, by] = toPlate(r.width, r.height);
+    mg.fillStyle = "rgba(74,158,255,.10)"; mg.fillRect(ax * k, ay * k, (bx - ax) * k, (by - ay) * k);
+    mg.strokeStyle = "#4a9eff"; mg.lineWidth = 1.5; mg.strokeRect(ax * k, ay * k, (bx - ax) * k, (by - ay) * k);
+    S.mmK = k;
+  }
+  function mmGo(e) {
+    const r = mmc.getBoundingClientRect(), k = S.mmK || 1, c = cv.getBoundingClientRect();
+    S.view.x = c.width / 2 - ((e.clientX - r.left) / k) * S.view.z;
+    S.view.y = c.height / 2 - ((e.clientY - r.top) / k) * S.view.z; draw();
+  }
+  mmc.addEventListener("mousedown", (e) => {
+    e.preventDefault(); mmGo(e);
+    const up = () => { window.removeEventListener("mousemove", mmGo); window.removeEventListener("mouseup", up); };
+    window.addEventListener("mousemove", mmGo); window.addEventListener("mouseup", up);
+  });
+
+  function drawMain() {
+    if (S.mode === "page" && window.CSPages) return window.CSPages.draw(ctx, cv);
+    const r = cv.getBoundingClientRect();
+    ctx.clearRect(0, 0, r.width, r.height);
+    if (!S.scale) return;
+    const [ox, oy] = toScreen(0, 0), W = S.scale.width * S.view.z, H = S.scale.height * S.view.z;
+    ctx.fillStyle = "#000"; ctx.fillRect(ox, oy, W, H);
+    for (const l of orderedLayers()) {
+      if (!l.visible) continue;
+      if (l.type === "plate" && S.plate) ctx.drawImage(S.plate, ox, oy, W, H);
+      if (l.type === "character") drawFigure(l, l.id === S.sel);
+      if (l.type === "crowd") drawCrowd(l, l.id === S.sel, ox, oy, W, H);
+      if (l.type === "panel" && l.img) {
+        const pr = panelRect(l), [px0, py0] = toScreen(pr.x, pr.y), pw = pr.w * S.view.z, ph = pr.h * S.view.z;
+        ctx.drawImage(l.img, px0, py0, pw, ph);
+        if (l.mask && l.maskUsed) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(maskTint(l), px0, py0, pw, ph); ctx.restore(); }
+      }
+    }
+    ctx.strokeStyle = "#555"; ctx.lineWidth = 1; ctx.strokeRect(ox, oy, W, H);
+    const FP = S.scale.floor;
+    if (S.floorPaint) {                        // paint mode: the mask, tinted green
+      const P = S.floorPaint;
+      if (!P.tint) { P.tint = document.createElement("canvas"); P.tint.width = P.c.width; P.tint.height = P.c.height;
+        const t = P.tint.getContext("2d"); t.drawImage(P.c, 0, 0); t.globalCompositeOperation = "source-in"; t.fillStyle = "rgba(60,220,110,.42)"; t.fillRect(0, 0, P.tint.width, P.tint.height); }
+      const [x0, y0] = toScreen(0, 0); ctx.drawImage(P.tint, x0, y0, S.scale.width * S.view.z, S.scale.height * S.view.z);
+      if (S.mouse) { const [sx, sy] = toScreen(S.mouse[0], S.mouse[1]); ctx.save(); ctx.strokeStyle = P.erase ? "#ff7070" : "#7dffa8";
+        ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(sx, sy, S.brush / 2, 0, 7); ctx.stroke(); ctx.restore(); }
+    } else if (FP && FP.length >= 3 && ($("showFloor").checked || S.tool === "crowd" || S.floorEdit)) {
+      ctx.save(); ctx.beginPath();
+      FP.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); });
+      ctx.closePath(); ctx.fillStyle = "rgba(80,200,120,.16)"; ctx.fill();
+      ctx.strokeStyle = "rgba(80,220,120,.9)"; ctx.lineWidth = 1.5; ctx.setLineDash(S.floorEdit ? [] : [6, 4]); ctx.stroke();
+      if (S.floorEdit) for (const [x, y] of FP) {
+        const [sx, sy] = toScreen(x, y); ctx.fillStyle = "#fff"; ctx.strokeStyle = "#1a7a3a";
+        ctx.beginPath(); ctx.rect(sx - 4, sy - 4, 8, 8); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if ($("showHorizon").checked && S.scale.horizon_y !== null) {
+      const [, hy] = toScreen(0, S.scale.horizon_y);
+      ctx.strokeStyle = "rgba(255,200,0,.7)"; ctx.setLineDash([8, 6]); ctx.beginPath(); ctx.moveTo(ox, hy); ctx.lineTo(ox + W, hy); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(255,200,0,.9)"; ctx.font = "11px Segoe UI"; ctx.textAlign = "left"; ctx.fillText((S.hzEdit ? "horizon: drag me" : "horizon") + (S.scale.horizon_y < 0 ? " (above the picture)" : S.scale.horizon_y > S.scale.height ? " (below the picture)" : ""), ox + 6, hy - 4);
+      if (S.hzEdit) { ctx.fillStyle = "rgba(255,200,0,.95)"; for (const fx of [0.25, 0.5, 0.75]) { ctx.beginPath(); ctx.arc(ox + W * fx, hy, 5, 0, 7); ctx.fill(); } }
+    }
+    const fr = (curPanel() || {}).crop;
+    if (fr && S.mode !== "page") {                           // the panel's framing: dim what falls outside
+      const [fx0, fy0] = toScreen(fr.x, fr.y), fw = fr.w * S.view.z, fh = fr.h * S.view.z;
+      ctx.save(); ctx.fillStyle = "rgba(10,10,14,.55)";
+      ctx.fillRect(ox, oy, W, fy0 - oy); ctx.fillRect(ox, fy0 + fh, W, oy + H - fy0 - fh);
+      ctx.fillRect(ox, fy0, fx0 - ox, fh); ctx.fillRect(fx0 + fw, fy0, ox + W - fx0 - fw, fh);
+      ctx.strokeStyle = S.cropEdit ? "#7b68ee" : "rgba(255,255,255,.85)"; ctx.lineWidth = S.cropEdit ? 2 : 1.2; ctx.strokeRect(fx0, fy0, fw, fh);
+      ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.font = "11px Segoe UI"; ctx.textAlign = "left";
+      ctx.fillText(`${(SHOTS.find(([id]) => id === fr.shot) || [, fr.shot])[1]} · ${fr.aspect === "plate" ? "plate aspect" : fr.aspect}${S.cropEdit ? " · drag to move" : ""}`, fx0 + 6, fy0 + 15);
+      ctx.restore();
+    }
+    if ($("showSpots").checked) {
+      ctx.font = "11px Segoe UI"; ctx.textAlign = "center";
+      for (const [name, p] of Object.entries(S.scale.spots)) {
+        const [sx, sy] = toScreen(p.x, p.y);
+        ctx.fillStyle = "rgba(74,158,255,.9)"; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, 7); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,.85)"; ctx.fillText(name, sx, sy + 15);
+      }
+    }
+    if (S.drag && S.drag.crowdNew) {
+      const d = S.drag.crowdNew, [ax, ay] = toScreen(d.x0, d.y0), [bx, by] = toScreen(d.x1, d.y1);
+      ctx.strokeStyle = "#ffb347"; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+      ctx.strokeRect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)); ctx.setLineDash([]);
+    }
+    if ($("showSpots").checked) for (const [fx, fy] of S.scale.focal || []) {      // focal points: target marks
+      const [sx, sy] = toScreen(fx, fy);
+      ctx.save(); ctx.strokeStyle = "rgba(255,120,200,.95)"; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(sx, sy, 9, 0, 7); ctx.moveTo(sx - 14, sy); ctx.lineTo(sx + 14, sy); ctx.moveTo(sx, sy - 14); ctx.lineTo(sx, sy + 14); ctx.stroke();
+      ctx.restore();
+    }
+    if (S.tool === "brush" && S.mouse) {
+      const [sx, sy] = toScreen(S.mouse[0], S.mouse[1]);
+      ctx.strokeStyle = S.erase ? "#ffcc33" : "#ff4d4d"; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(sx, sy, S.brush / 2, 0, 7); ctx.stroke();
+    }
+    if ($("showRuler").checked && S.mouse && !S.drag && S.tool !== "brush") {
+      const [px, py] = S.mouse;
+      if (px >= 0 && py >= 0 && px <= S.scale.width && py <= S.scale.height && bodyPx(py) > 2) {
+        const h = bodyPx(py), [sx, sy] = toScreen(px, py), hs = h * S.view.z, tick = 6;
+        ctx.strokeStyle = "rgba(255,90,90,.95)"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx, sy - hs);
+        for (let m = 0; m <= Math.floor(refH() * 2); m++) {            // half-meter ticks
+          const ty = sy - hs * (m * 0.5 / refH()); ctx.moveTo(sx - tick, ty); ctx.lineTo(sx + tick, ty);
+        }
+        ctx.moveTo(sx - tick * 1.6, sy - hs); ctx.lineTo(sx + tick * 1.6, sy - hs); ctx.stroke();
+        ctx.fillStyle = "#fff"; ctx.font = "11px Segoe UI"; ctx.textAlign = "left";
+        ctx.fillText(`${refH().toFixed(2)} m = ${Math.round(h)} px`, sx + 10, sy - hs + 4);
+      }
+    }
+  }
+
+  // ---------- pairs (two characters drawn together) ----------
+  const partners = (l) => S.layers.filter((x) => x.type === "character" && x.id !== l.id && x.visible && x.charId !== l.charId);
+  function pairUi(l) {
+    const ps = partners(l);
+    if (!ps.length || !S.pairTypes.length) return "";
+    return `<h3 style="margin-top:12px">Pair (drawn together)</h3>
+      <div class="row"><span>With</span><select id="prWith">${ps.map((x) => `<option value="${x.id}">${x.name}</option>`).join("")}</select></div>
+      <div class="row"><span>Pose</span><select id="prType">${S.pairTypes.map((t) =>
+        `<option value="${t.id}">${t.id.replace(/_/g, " ")}${t.touch ? " (touch)" : ""}</option>`).join("")}</select></div>
+      <div class="btns"><button id="prMake">Make pair</button></div>
+      <p class="note">Both become one layer, rendered together with each one's own LoRA and real height. The person on the
+        right does the action in touch poses (use Swap sides on the pair if needed).</p>`;
+  }
+  function wirePairUi(l) {
+    if (!$("prMake")) return;
+    $("prMake").onclick = () => {
+      const other = S.layers.find((x) => x.id === +$("prWith").value);
+      makePair(l, other, $("prType").value);
+    };
+  }
+  const personOf = (x) => ({ layerId: x.id, charId: x.charId, name: x.name, outfit: x.outfit, colors: x.colors || "", height_m: x.height_m });
+  function makePair(l1, l2, type) {
+    const [A, B] = l1.x <= l2.x ? [l1, l2] : [l2, l1];
+    const pr = { id: uid++, type: "pair", name: `${A.name} + ${B.name}`, pair: type, a: personOf(A), b: personOf(B),
+      charId: A.charId, x: (A.x + B.x) / 2, y: Math.max(A.y, B.y), height_m: Math.max(A.height_m, B.height_m),
+      seed: Math.floor(Math.random() * 1e9), autoScale: true, visible: true, locked: false, flip: false };
+    A.visible = false; B.visible = false; A.pairedIn = B.pairedIn = pr.id;
+    S.layers.push(pr); S.sel = pr.id;
+    renderLayers(); renderProps(); draw(); save();
+  }
+  function unpair(pr) {
+    const off = charBox(pr).w * 0.28;
+    for (const [p, dx] of [[pr.a, -off], [pr.b, off]]) {
+      const x = S.layers.find((y) => y.id === p.layerId);
+      if (x) { x.visible = true; x.pairedIn = null; x.x = pr.x + dx; x.y = pr.y; }
+    }
+    S.layers = S.layers.filter((y) => y.id !== pr.id); S.sel = null;
+    renderLayers(); renderProps(); draw(); save();
+  }
+  function renderPairProps(l) {
+    $("props").innerHTML = `
+      <div class="row"><span>Pair</span><b>${l.a.name} (left) + ${l.b.name} (right)</b></div>
+      <div class="row"><span>Pose</span><select id="prType">${S.pairTypes.map((t) =>
+        `<option value="${t.id}" ${t.id === l.pair ? "selected" : ""}>${t.id.replace(/_/g, " ")}${t.touch ? " (touch)" : ""}</option>`).join("")}</select></div>
+      <div class="row"><span>Outfits</span><span class="kv">${l.a.outfit}${l.a.colors ? " (" + l.a.colors + ")" : ""}<br>
+        ${l.b.outfit}${l.b.colors ? " (" + l.b.colors + ")" : ""}</span></div>
+      <div class="row"><span>Feet x, y</span><span><input type="number" id="pX" value="${Math.round(l.x)}">
+        <input type="number" id="pY" value="${Math.round(l.y)}"></span></div>
+      ${(l.history || []).length > 1 ? `<div class="row"><span>Version</span><select id="pVer">${l.history.map((h, i) =>
+        `<option value="${i}" ${h.imgUrl === l.imgUrl ? "selected" : ""}>v${i + 1}: seed ${h.spec.seed}, ${h.spec.pair}</option>`).join("")}</select></div>` : ""}
+      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
+        <button id="pDice" title="New seed">&#x1F3B2;</button></span></div>
+      <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render pair"}</button>
+        <button id="prSwap">Swap sides</button><button id="prUn">Unpair</button></div>
+      <div class="kv" id="pJob">${jobText(l)}</div>
+      <p class="note">Outfits come from the two characters at pairing time: unpair, change, and pair again to update them.
+        A pair takes ~3 min to render.</p>`;
+    const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
+    $("prType").onchange = upd((t) => (l.pair = t.value));
+    $("pX").onchange = upd((t) => (l.x = +t.value));
+    $("pY").onchange = upd((t) => (l.y = +t.value));
+    $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
+    $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
+    $("prSwap").onclick = upd(() => { [l.a, l.b] = [l.b, l.a]; l.name = `${l.a.name} + ${l.b.name}`; l.charId = l.a.charId; });
+    $("prUn").onclick = () => unpair(l);
+    $("pRender").onclick = () => renderLayer(l);
+    if ($("pVer")) $("pVer").onchange = async (e) => {
+      const h = l.history[+e.target.value];
+      await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
+      l.renderedSpec = h.spec; Object.assign(l, { pair: h.spec.pair, a: h.spec.a, b: h.spec.b, seed: h.spec.seed });
+      renderProps(); renderLayers(); draw(); save();
+    };
+  }
+
+  // ---------- crowd (generic background people in a floor area) ----------
+  const crowdBody = (l) => ({ location: S.loc.id, view: S.loc.view, lighting: S.loc.lighting, region: l.region.map((v) => Math.round(v)), count: l.count,
+    style: l.style, facing: l.facing, groups: l.groups, seed: l.seed });
+  async function crowdPreview(l) {
+    const key = JSON.stringify(crowdBody(l));
+    if (l._pkey === key) return; l._pkey = key;
+    try {
+      const lay = await postJson("/comic/api/recipe/crowd_layout", crowdBody(l));
+      if (l._pkey !== key) return;
+      l.preview = lay; l.note = lay.note || "";
+    } catch (err) { l.note = "preview failed: " + err.message; }
+    if (S.sel === l.id) renderProps();
+    draw();
+  }
+  function newCrowd(x0, y0, x1, y1) {
+    const hz = S.scale.horizon_y !== null ? S.scale.horizon_y + 10 : 0;
+    const r = [Math.min(x0, x1), Math.max(hz, Math.min(y0, y1)), Math.max(x0, x1), Math.min(S.scale.height, Math.max(y0, y1))];
+    if (r[2] - r[0] < 20 || r[3] - r[1] < 6) { hint("Drag a wider area on the floor for the crowd."); return; }
+    const st = (S.crowdOpts.styles[0] || {}).id || "street_casual";
+    const l = { id: uid++, type: "crowd", name: `Crowd (${st.replace(/_/g, " ")})`, region: r, count: 6, style: st, facing: "mixed",
+      groups: 4, seed: Math.floor(Math.random() * 1e9), visible: true, locked: false };
+    S.layers.push(l); S.sel = l.id; crowdPreview(l);
+    renderLayers(); renderProps(); draw(); save();
+  }
+  function drawCrowd(l, sel, ox, oy, W, H) {
+    const z = S.view.z;
+    if (l.img && !(sel && S.drag && S.drag.layer === l)) ctx.drawImage(l.img, ox, oy, W, H);
+    else if (l.preview) {                                  // placeholder: grey figures at the planned spots
+      ctx.save(); ctx.globalAlpha = 0.7; ctx.fillStyle = "#8a8f98"; ctx.strokeStyle = "rgba(0,0,0,.6)";
+      const dx = l.region[0] - l.preview.region[0], dy = l.region[1] - l.preview.region[1];
+      for (const f of l.preview.figures) {
+        const h = f.body_px, w = f.w, [x, y] = toScreen(f.x + dx - w / 2, f.y + dy - h), hw = w * z, hh = h * z;
+        ctx.beginPath(); ctx.arc(x + hw / 2, y + hh * 0.07, hh * 0.065, 0, 7); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.roundRect(x + hw * 0.1, y + hh * 0.14, hw * 0.8, hh * 0.86, hw * 0.25); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (sel || !l.img) {
+      const [ax, ay] = toScreen(l.region[0], l.region[1]);
+      ctx.strokeStyle = sel ? "#4a9eff" : "rgba(255,179,71,.8)"; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+      ctx.strokeRect(ax, ay, (l.region[2] - l.region[0]) * z, (l.region[3] - l.region[1]) * z); ctx.setLineDash([]);
+      ctx.font = "11px Segoe UI, sans-serif"; ctx.textAlign = "left"; ctx.fillStyle = "rgba(0,0,0,.65)";
+      const t = l.job ? `rendering ${Math.round((Date.now() - l.job.t0) / 1000)}s` : stale(l) ? "changed since render" : `${l.name} · ${l.count}`;
+      const tw = ctx.measureText(t).width + 10; ctx.fillRect(ax, ay + (l.region[3] - l.region[1]) * z + 2, tw, 16);
+      ctx.fillStyle = "#fff"; ctx.fillText(t, ax + 5, ay + (l.region[3] - l.region[1]) * z + 14);
+    }
+  }
+  const inCrowd = (l, px, py) => px >= l.region[0] && px <= l.region[2] && py >= l.region[1] - 0.6 * bodyPx(l.region[1]) && py <= l.region[3];
+  function renderCrowdProps(l) {
+    const O = S.crowdOpts;
+    $("props").innerHTML = `
+      <div class="row"><span>Crowd</span><b>${Math.round(l.region[2] - l.region[0])} x ${Math.round(l.region[3] - l.region[1])} px floor area</b></div>
+      <div class="row"><span>People</span><input type="number" id="cCount" min="1" max="16" value="${l.count}"></div>
+      <div class="row"><span>Style</span><select id="cStyle">${O.styles.map((t) =>
+        `<option value="${t.id}" ${t.id === l.style ? "selected" : ""}>${t.name}</option>`).join("")}</select></div>
+      <div class="row"><span>Facing</span><select id="cFace">${O.facing.map((v) => `<option ${v === l.facing ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      <div class="row"><span>Looks</span><input type="number" id="cGroups" min="1" max="8" value="${l.groups}" title="How many different looks (gender, hair, outfit) are mixed"></div>
+      ${(l.history || []).length > 1 ? `<div class="row"><span>Version</span><select id="pVer">${l.history.map((h, i) =>
+        `<option value="${i}" ${h.imgUrl === l.imgUrl ? "selected" : ""}>v${i + 1}: seed ${h.spec.seed}, ${h.spec.count} people</option>`).join("")}</select></div>` : ""}
+      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
+        <button id="pDice" title="New layout and looks">&#x1F3B2;</button></span></div>
+      <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render crowd"}</button>
+        <button class="danger" id="pDel">Delete</button></div>
+      <div class="kv" id="pJob">${jobText(l)}</div>
+      ${l.note ? `<div class="kv" style="color:#e0a040">${l.note}</div>` : ""}
+      <p class="note">Generic background people, no LoRAs; sizes follow the floor scale. Drag the area to move it
+        (the layout is re-planned). The seed changes positions, poses and looks. ~1.5 min to render.</p>`;
+    const upd = (f) => (e) => { f(e.target); crowdPreview(l); renderProps(); renderLayers(); draw(); save(); };
+    $("cCount").onchange = upd((t) => (l.count = Math.max(1, Math.min(16, +t.value || 6))));
+    $("cStyle").onchange = upd((t) => { l.style = t.value; l.name = `Crowd (${t.value.replace(/_/g, " ")})`; });
+    $("cFace").onchange = upd((t) => (l.facing = t.value));
+    $("cGroups").onchange = upd((t) => (l.groups = Math.max(1, Math.min(8, +t.value || 4))));
+    $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
+    $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
+    $("pRender").onclick = () => renderLayer(l);
+    $("pDel").onclick = () => deleteSel();
+    if ($("pVer")) $("pVer").onchange = async (e) => {
+      const h = l.history[+e.target.value];
+      await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
+      l.renderedSpec = h.spec; l.figures = h.figures;
+      Object.assign(l, { region: h.spec.region, count: h.spec.count, style: h.spec.style, facing: h.spec.facing,
+        groups: h.spec.groups, seed: h.spec.seed });
+      crowdPreview(l); renderProps(); renderLayers(); draw(); save();
+    };
+  }
+
+  // ---------- rendering (M2) ----------
+  const specOf = (l) => l.type === "crowd" ? { region: l.region.map((v) => Math.round(v)), count: l.count, style: l.style,
+      facing: l.facing, groups: l.groups, seed: l.seed }
+    : l.type === "pair" ? { pair: l.pair, a: l.a, b: l.b, seed: l.seed }
+    : { outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face, seed: l.seed, tags: l.tags || "",
+        items: l.items == null ? "(inventory)" : l.items, ...(angleOf(l) ? { angle: angleOf(l) } : {}), ...(l.cpose ? { cpose: l.cpose } : {}) };
+  const stale = (l) => { if (!l.renderedSpec) return false; const { edit, ...r } = l.renderedSpec; return JSON.stringify(specOf(l)) !== JSON.stringify(r); };
+  const clientId = "comic-studio-" + Math.random().toString(36).slice(2);
+  const thumbOf = (l) => l.type === "plate" ? "#555" : l.type === "panel" ? `#333 url('${l.imgUrl}') center/cover` : l.imgUrl ? `#333 url('${l.imgUrl}') center/contain no-repeat` : l.type === "crowd" ? "#8a8f98" : colorOf(l.charId);
+
+  function jobText(l) {
+    if (l.job) return l.job.msg || "queued";
+    if (l.err) return `<span style="color:#e25c5c">${l.err}</span>`;
+    if (l.img) return stale(l) ? "Changed since the last render: re-render to apply." : `Rendered (seed ${l.renderedSpec ? l.renderedSpec.seed : "?"}).`;
+    return l.type === "crowd" ? "Placeholder: Render draws the crowd (~1.5 min)." : "Placeholder: Render turns it into the real character (~1 min).";
+  }
+
+  function analyzeAlpha(img) {             // silhouette box + where the feet are (center of the lowest rows)
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const g = c.getContext("2d"); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+      if (d[(y * c.width + x) * 4 + 3] > 128) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    if (x1 < 0) return null;
+    const band = Math.max(3, Math.round((y1 - y0) * 0.04)); let sx = 0, n = 0;
+    for (let y = y1 - band; y <= y1; y++) for (let x = x0; x <= x1; x++) if (d[(y * c.width + x) * 4 + 3] > 128) { sx += x; n++; }
+    return { x0, y0, x1, y1, w: x1 - x0 + 1, h: y1 - y0 + 1, feetX: n ? sx / n : (x0 + x1) / 2 };
+  }
+
+  function loadLayerImage(l, url) {
+    return new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => {
+        const box = analyzeAlpha(img);
+        if (!box) return rej(new Error("the render has no visible person"));
+        l.img = img; l.imgBox = box; l.imgUrl = url; renderLayers(); draw(); res();
+      };
+      img.onerror = () => rej(new Error("could not load the rendered image"));
+      img.src = url;
+    });
+  }
+
+  async function renderLayer(l, opt) {        // opt: { recipe: [name, body], edit: "instruction" } for an edit job
+    if (l.job) return;
+    const spec = specOf(l), oldBox = l.imgBox ? { ...l.imgBox } : null, oldH = l.img ? l.img.height : 0;
+    l.err = null; l.job = { t0: Date.now(), msg: "building job..." }; renderProps(); renderLayers(); draw();
+    const tick = setInterval(draw, 1000);
+    try {
+      const [rname, rbody] = opt && opt.recipe ? opt.recipe : l.type === "crowd" ? ["crowd_layer", crowdBody(l)]
+        : l.type === "pair"
+        ? ["pair_layer", { pair: l.pair, a: l.a, b: l.b, seed: l.seed }]
+        : l.creature ? ["creature_layer", { creature: l.creature, seed: l.seed, tags: l.tags || "", angle: angleOf(l), pose: l.cpose || "" }]
+        : ["character_layer", { character: l.charId, outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face,
+            seed: l.seed, tags: l.tags || "", items: l.items == null ? "(inventory)" : l.items, angle: angleOf(l) }];
+      const rr = await fetch(`/comic/api/recipe/${rname}`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(rbody) });
+      const recipe = await rr.json();
+      if (!rr.ok) throw new Error(recipe.error || "recipe failed");
+      const pr = await fetch("/prompt", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: recipe.prompt, client_id: clientId }) });
+      const pj = await pr.json();
+      if (!pr.ok || !pj.prompt_id) throw new Error(pj.error ? (pj.error.message || JSON.stringify(pj.error)) : "ComfyUI rejected the job");
+      l.job.msg = "queued in ComfyUI"; if (S.sel === l.id) renderProps();
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const h = await api(`/history/${pj.prompt_id}`);
+        const e = h[pj.prompt_id];
+        if (!e) {
+          const q = await api("/queue");
+          const running = q.queue_running.some((x) => x[1] === pj.prompt_id);
+          l.job.msg = running ? "rendering..." : `waiting (${q.queue_pending.length} in queue)`;
+          if (S.sel === l.id) $("pJob") && ($("pJob").innerHTML = jobText(l));
+          continue;
+        }
+        if (e.status && e.status.status_str === "error") {
+          const m = (e.status.messages || []).find((x) => x[0] === "execution_error");
+          throw new Error(m ? `${m[1].node_type}: ${m[1].exception_message}` : "render failed");
+        }
+        const im = ((e.outputs[recipe.output_node] || {}).images || [])[0];
+        if (!im) throw new Error("render finished without an image");
+        const url = `/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder)}&type=${im.type}`;
+        await loadLayerImage(l, url);
+        l.renderedSpec = spec;
+        if (l.type === "crowd") l.figures = recipe.layout.figures;
+        if (opt && opt.edit) l.renderedSpec = { ...spec, edit: opt.edit };
+        if (opt && opt.after) opt.after(l, oldBox, oldH);
+        l.history = (l.history || []).concat([{ imgUrl: url, spec: l.renderedSpec, t: Date.now(), ...(l.figures && l.type === "crowd" ? { figures: l.figures } : {}) }]).slice(-12);
+        break;
+      }
+    } catch (err) {
+      l.err = err.message; console.error(err);
+    } finally {
+      clearInterval(tick); l.job = null; renderProps(); renderLayers(); draw(); save();
+    }
+  }
+
+  // ---------- make panel (M3) ----------
+  async function runRecipe(name, params, onMsg) {
+    const rr = await fetch(`/comic/api/recipe/${name}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params) });
+    const recipe = await rr.json();
+    if (!rr.ok) throw new Error(recipe.error || "recipe failed");
+    const pr = await fetch("/prompt", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: recipe.prompt, client_id: clientId }) });
+    const pj = await pr.json();
+    if (!pr.ok || !pj.prompt_id) throw new Error(pj.error ? (pj.error.message || JSON.stringify(pj.error)) : "ComfyUI rejected the job");
+    const t0 = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const h = await api(`/history/${pj.prompt_id}`), e = h[pj.prompt_id];
+      if (!e) {
+        const q = await api("/queue");
+        const running = q.queue_running.some((x) => x[1] === pj.prompt_id);
+        onMsg(`${running ? "working" : "waiting in queue"} ${Math.round((Date.now() - t0) / 1000)}s`); continue;
+      }
+      if (e.status && e.status.status_str === "error") {
+        const m = (e.status.messages || []).find((x) => x[0] === "execution_error");
+        throw new Error(m ? `${m[1].node_type}: ${m[1].exception_message}` : "job failed");
+      }
+      const ims = (e.outputs[recipe.output_node] || {}).images || [], im = ims[0];
+      if (!im) throw new Error("finished without an image");
+      const url = (x) => `/view?filename=${encodeURIComponent(x.filename)}&subfolder=${encodeURIComponent(x.subfolder)}&type=${x.type}`;
+      return { ...im, url: url(im), all: ims.map((x) => ({ ...x, url: url(x) })), outputs: e.outputs };
+    }
+  }
+
+  const isFigure = (l) => l.type === "character" || l.type === "pair" || l.type === "crowd";
+  const needsRender = (l) => isFigure(l) && l.visible && !l.job && (!l.img || stale(l));
+  function renderAll() {
+    const todo = S.layers.filter(needsRender);
+    if (!todo.length) { status("Everything is rendered and up to date."); return 0; }
+    todo.forEach((l) => renderLayer(l));
+    status(`Rendering ${todo.length} layer(s); they wait in ComfyUI's queue (~1 min per character, ~2 min per pair or crowd).`);
+    return todo.length;
+  }
+
+  async function makePanel() {
+    const pending = S.layers.filter(needsRender);
+    if (pending.length && !confirm(`${pending.length} character/pair layer(s) are not rendered yet or changed since their ` +
+        `render.
+
+OK = make the panel with what is rendered now
+Cancel = render them first (Render all)`)) {
+      renderAll(); return;
+    }
+    if (S.layers.some((l) => l.job)) { status("Wait for the running renders to finish, then Make Panel."); return; }
+    const chars = orderedLayers().filter((l) => isFigure(l) && l.visible);
+    const ready = chars.filter((l) => l.img && l.imgUrl && (l.type !== "crowd" || l.figures));
+    if (!ready.length) { status("Render at least one character first."); return; }
+    const skipped = chars.length - ready.length;
+    const layers = ready.map((l) => {
+      const u = new URL(l.imgUrl, location.origin);
+      const file = { subfolder: u.searchParams.get("subfolder").replace(/\\/g, "/"), filename: u.searchParams.get("filename") };
+      if (l.type === "crowd") return { ...file, full: true, crowd: true, figures: l.figures, x: S.scale.width / 2, y: S.scale.height,
+        h: S.scale.height, flip: false };
+      return { ...file,
+        x: l.x, y: l.y, h: charBox(l).h, flip: !!l.flip, lean: Math.round(leanOf(l) * 1000) / 1000, ...(l.creature ? { creature: l.creature } : { character: l.charId }),
+        outfit: l.outfit, colors: l.colors || "", tags: l.tags || "", angle: angleOf(l), edited: !!(l.renderedSpec && l.renderedSpec.edit),
+        ...(l.type === "pair" ? { pair_chars: [{ character: l.a.charId, outfit: l.a.outfit, colors: l.a.colors || "", side: "left" },
+                                               { character: l.b.charId, outfit: l.b.outfit, colors: l.b.colors || "", side: "right" }] } : {}) };
+    });
+    const seed = Math.floor(Math.random() * 1e9);
+    $("makePanel").disabled = true;
+    try {
+      const crop = (curPanel() || {}).crop || null, comp = (curPanel() || {}).compose;
+      const im = await runRecipe("make_panel", { location: S.loc.id, view: S.loc.view, lighting: S.loc.lighting, layers, seed,
+        ...(crop ? { crop: { x: crop.x, y: crop.y, w: crop.w, h: crop.h } } : {}),
+        ...((curPanel() || {}).bw && curPanel().bw.on ? { bw: curPanel().bw } : {}),
+        hands: (curPanel() || {}).hands !== false,
+        ...(comp && comp.on ? { compose: { text: comp.text || "", keep_background: comp.keep == null ? null : comp.keep, restore: !!comp.restore,
+          shadows: comp.shadows || "normal", ref: comp.ref || "" } } : {}) },
+        (m) => status(`Make Panel: ${m}${skipped ? ` (${skipped} unrendered placeholder(s) skipped)` : ""}`));
+      const l = { id: uid++, type: "panel", name: `Panel ${new Date().toLocaleTimeString()}`, visible: true, locked: true,
+        imgUrl: im.url, seed, nChars: ready.length, w: im.metadata && im.metadata.width, h: im.metadata && im.metadata.height,
+        ...(crop ? { crop: { ...crop } } : {}) };
+      await new Promise((res, rej) => { const img = new Image(); img.onload = () => { l.img = img; res(); };
+        img.onerror = () => rej(new Error("could not load the panel")); img.src = im.url; });
+      S.layers.forEach((x) => { if (x.type === "panel") x.visible = false; });   // newest panel visible
+      S.layers.push(l); S.sel = l.id;
+      const cc = Object.values(im.outputs || {}).map((o) => o.text && o.text[0]).filter(Boolean)[0];
+      if (cc) { try { l.colorCheck = JSON.parse(cc); } catch (e) { /* ignore */ } }
+      const drift = (l.colorCheck || []).filter((x) => x.changed);
+      status(drift.length ? `Panel done, but Compose changed colors of: ${drift.map((x) => `${x.name} (${x.delta})`).join(", ")}. ` +
+        "Re-run Make Panel (new seed) or turn on identity passes." : `Panel done${skipped ? ` (${skipped} placeholder(s) skipped)` : ""}. Hide it to edit the layout.`);
+    } catch (err) {
+      status("Make Panel failed: " + err.message); console.error(err);
+    } finally {
+      $("makePanel").disabled = false; renderLayers(); renderProps(); draw(); save();
+    }
+  }
+
+  // ---------- inpaint (M4) ----------
+  const activePanel = () => { const l = S.layers.find((x) => x.id === S.sel);
+    return l && l.type === "panel" && l.visible && l.img ? l : null; };
+  function ensureMask(l) {
+    if (!l.mask) { l.mask = document.createElement("canvas"); l.mask.width = l.img.width; l.mask.height = l.img.height; l.maskUsed = false; }
+    return l.mask;
+  }
+  function clearMask(l) { if (l.mask) l.mask.getContext("2d").clearRect(0, 0, l.mask.width, l.mask.height); l.maskUsed = false; l._tint = null; }
+  function maskTint(l) {                       // red overlay version of the mask, rebuilt after painting
+    if (!l._tint) {
+      const t = document.createElement("canvas"); t.width = l.mask.width; t.height = l.mask.height;
+      const g = t.getContext("2d"); g.drawImage(l.mask, 0, 0); g.globalCompositeOperation = "source-in";
+      g.fillStyle = "#ff3030"; g.fillRect(0, 0, t.width, t.height); l._tint = t;
+    }
+    return l._tint;
+  }
+  function paintAt(l, px, py, last) {
+    const m = ensureMask(l), g = m.getContext("2d"), pr = panelRect(l), k = m.width / pr.w;
+    const r = (S.brush / 2) / S.view.z * k;
+    px -= pr.x; py -= pr.y; if (last) last = [last[0] - pr.x, last[1] - pr.y];
+    g.globalCompositeOperation = S.erase ? "destination-out" : "source-over";
+    g.strokeStyle = g.fillStyle = "#fff"; g.lineCap = "round"; g.lineWidth = r * 2;
+    g.beginPath();
+    if (last) { g.moveTo(last[0] * k, last[1] * k); g.lineTo(px * k, py * k); g.stroke(); }
+    g.beginPath(); g.arc(px * k, py * k, r, 0, 7); g.fill();
+    l.maskUsed = true; l._tint = null;
+  }
+  function maskPng(l) {                        // white = repaint, on black
+    const c = document.createElement("canvas"); c.width = l.mask.width; c.height = l.mask.height;
+    const g = c.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height); g.drawImage(l.mask, 0, 0);
+    return c.toDataURL("image/png");
+  }
+  async function inpaintPanel(l) {
+    if (!l.maskUsed) { l.fixMsg = "Paint the area first (Brush tool, B)."; renderProps(); return; }
+    const fx = l.fix;
+    if (!fx.prompt) { l.fixMsg = "Describe what the area should become."; renderProps(); return; }
+    const u = new URL(l.imgUrl, location.origin);
+    const ch = fx.character ? S.layers.find((x) => x.type === "character" && x.charId === fx.character) : null;
+    l.fixJob = true; l.fixMsg = "starting..."; renderProps();
+    try {
+      const seed = Math.floor(Math.random() * 1e9);
+      const im = await runRecipe("inpaint", {
+        image: { subfolder: u.searchParams.get("subfolder").replace(/\\/g, "/"), filename: u.searchParams.get("filename") },
+        mask_png: maskPng(l), prompt: fx.prompt, character: fx.character || null, outfit: ch ? ch.outfit : null,
+        colors: ch ? ch.colors || "" : "", location: S.loc.id, denoise: fx.denoise, seed,
+      }, (m) => { l.fixMsg = m; const el = $("fMsg"); if (el && S.sel === l.id) el.textContent = m; });
+      const n = { id: uid++, type: "panel", name: `${l.name.replace(/ \(fix.*\)$/, "")} (fix ${new Date().toLocaleTimeString()})`,
+        visible: true, locked: true, imgUrl: im.url, seed, nChars: l.nChars, w: l.w, h: l.h, parent: l.imgUrl,
+        fix: { ...fx }, ...(l.crop ? { crop: { ...l.crop } } : {}) };
+      await new Promise((res, rej) => { const img = new Image(); img.onload = () => { n.img = img; res(); };
+        img.onerror = () => rej(new Error("could not load the result")); img.src = im.url; });
+      l.visible = false; clearMask(l); l.fixMsg = "";
+      S.layers.push(n); S.sel = n.id;
+      status("Fix done: new panel version on top (the previous one is hidden, not deleted).");
+    } catch (err) {
+      l.fixMsg = "Failed: " + err.message; console.error(err);
+    } finally {
+      l.fixJob = false; renderLayers(); renderProps(); draw(); save();
+    }
+  }
+
+  // ---------- interaction ----------
+  function hit(px, py) {
+    const list = orderedLayers().filter((l) => (l.type === "character" || l.type === "pair") && l.visible).reverse();
+    return list.find((l) => { const b = charBox(l); return px >= b.x && px <= b.x + b.w && py >= b.y - 6 && py <= b.y + b.h + 4; })
+      || S.layers.filter((l) => l.type === "crowd" && l.visible).reverse().find((l) => inCrowd(l, px, py));
+  }
+  function setTool(t) {
+    S.tool = t;
+    $("charPal").classList.toggle("show", (t === "place" || t === "crowd") && S.mode !== "page");
+    document.querySelectorAll(".tool[data-tool]").forEach((b) => b.classList.toggle("active", b.dataset.tool === (t === "crowd" ? "place" : t)));
+    if (S.bank) renderChars();
+    cv.style.cursor = t === "pan" ? "grab" : t === "place" || t === "crowd" ? "crosshair" : t === "brush" ? "none" : "default";
+    hint(t === "place" ? (S.pick ? `Click the floor to place ${charOf(S.pick).name}` : "Pick a character in the list first") :
+      t === "pan" ? "Drag to pan" :
+      t === "bubble" ? "Click on the page to add a speech bubble" :
+      t === "crowd" ? "Drag an area on the floor where the background people stand" :
+      t === "brush" ? "Paint the area to fix on the selected panel. Alt/E = erase, [ ] = size" :
+      S.mode === "page" ? "Click a frame or bubble to select it; drag inside a frame to move its image. Wheel = zoom, Space = pan" :
+      "Drag characters along the floor; they resize with depth. Wheel = zoom, Space = pan");
+  }
+  function deleteSel() {
+    const l = S.layers.find((x) => x.id === S.sel);
+    if (!l || l.type === "plate") return;
+    if (l.type === "pair") return unpair(l);
+    S.layers = S.layers.filter((x) => x.id !== l.id); S.sel = null;
+    renderLayers(); renderProps(); draw(); save();
+  }
+
+  cv.addEventListener("mousedown", (e) => {
+    const r = cv.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
+    const [px, py] = toPlate(sx, sy);
+    if (S.tool === "pan" || S.spaceDown || e.button === 1) { S.drag = { pan: true, sx, sy, vx: S.view.x, vy: S.view.y }; return; }
+    if (S.mode === "page" && window.CSPages) return window.CSPages.mousedown(e, px, py);
+    if (S.hzEdit && S.scale.horizon_y != null && Math.abs(sy - toScreen(0, S.scale.horizon_y)[1]) < 9) {   // drag the horizon
+      S.hzBase = { a: S.scale.a, c: S.scale.c }; S.drag = { hz: true }; return;
+    }
+    const fr0 = (curPanel() || {}).crop;
+    if (S.cropEdit && fr0 && px >= fr0.x && px <= fr0.x + fr0.w && py >= fr0.y && py <= fr0.y + fr0.h) {   // move the frame
+      S.drag = { crop: fr0, dx: px - fr0.x, dy: py - fr0.y }; return;
+    }
+    if (S.fxPick) {                                         // focus lines: center picked on the panel
+      const fl = S.layers.find((x) => x.id === S.fxPick); S.fxPick = null;
+      if (fl) { const pr = panelRect(fl);
+        fl.fx = { ...FX_DEF, ...(fl.fx || {}), cx: Math.max(0, Math.min(1, (px - pr.x) / pr.w)), cy: Math.max(0, Math.min(1, (py - pr.y) / pr.h)) };
+        S.sel = fl.id; renderProps(); save(); }
+      return;
+    }
+    if (S.focalAdd) {                                       // focal point placement
+      S.scale.focal = (S.scale.focal || []).concat([[px, py]]); S.focalAdd = false; saveFocal(); return;
+    }
+    if (S.floorPaint) {                                     // floor painting
+      const er = S.floorPaint.erase || e.altKey;
+      paintFloor(px, py, null, er); S.drag = { fpaint: true, last: [px, py], erase: er }; draw(); return;
+    }
+    if (S.floorEdit) {
+      const i = floorHandle(sx, sy);
+      if (i >= 0 && e.button === 2) { if (S.floorEdit.pts.length > 3) S.floorEdit.pts.splice(i, 1); draw(); return; }
+      if (i >= 0) { S.drag = { floorPt: i }; return; }
+      return;
+    }
+    if (S.tool === "brush") {
+      const pl = activePanel();
+      if (!pl) { hint("Select a visible panel layer to paint on (Make Panel first)."); return; }
+      S.erase = S.erase || e.altKey;
+      paintAt(pl, px, py, null); S.drag = { brush: pl, last: [px, py], alt: e.altKey }; draw(); return;
+    }
+    if (S.tool === "crowd") { S.drag = { crowdNew: { x0: px, y0: py, x1: px, y1: py } }; return; }
+    if (S.tool === "place" && S.pick) {
+      if (S.scale.horizon_y !== null && py <= S.scale.horizon_y + 5) { hint("That's above the horizon: click on the floor."); return; }
+      const c = charOf(S.pick);
+      const l = { id: uid++, type: "character", charId: c.id, name: c.name, height_m: c.height_m || (c.creature ? 0.8 : refH()), x: px, y: py,
+        outfit: c.outfits[0], pose: "standing_front", face: "none", flip: false, autoScale: true, visible: true, locked: false,
+        seed: Math.floor(Math.random() * 1e9), tags: "", ...(c.creature ? { creature: c.aid, pose: "", face: "" } : {}) };
+      S.layers.push(l); S.sel = l.id; renderLayers(); renderProps(); draw(); save();
+      return;
+    }
+    const panelOn = S.layers.some((x) => x.type === "panel" && x.visible);
+    const sl = S.layers.find((x) => x.id === S.sel);
+    if (!panelOn && sl && sl.type === "character" && !sl.locked && sl.visible !== false) {     // size handle on the head
+      const [hx, hy] = sizeHandleAt(sl);
+      if (Math.abs(sx - hx) < 8 && Math.abs(sy - hy) < 8) { S.drag = { size: sl }; return; }
+    }
+    const l = panelOn ? null : hit(px, py);
+    if (panelOn && S.tool === "move") hint("A panel layer is visible: hide it (eye icon) to edit the layout.");
+    S.sel = l ? l.id : (S.layers.find((x) => x.type === "plate") || {}).id;
+    if (l && !l.locked) S.drag = l.type === "crowd" ? { layer: l, crowd: true, px, py, r0: l.region.slice() }
+      : { layer: l, dx: px - l.x, dy: py - l.y };
+    renderLayers(); renderProps(); draw();
+  });
+  window.addEventListener("mousemove", (e) => {
+    const r = cv.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
+    S.mouse = toPlate(sx, sy);
+    const d = S.drag;
+    if (d && d.pan) { S.view.x = d.vx + sx - d.sx; S.view.y = d.vy + sy - d.sy; }
+    else if (d && d.brush) { paintAt(d.brush, S.mouse[0], S.mouse[1], d.last); d.last = S.mouse; }
+    else if (d && d.page && S.mode === "page" && window.CSPages) window.CSPages.mousemove(e, S.mouse);
+    else if (d && d.fpaint) { paintFloor(S.mouse[0], S.mouse[1], d.last, d.erase); d.last = S.mouse; }
+    else if (d && d.floorPt !== undefined) S.floorEdit.pts[d.floorPt] = [Math.max(0, Math.min(S.scale.width, S.mouse[0])),
+      Math.max(0, Math.min(S.scale.height, S.mouse[1]))];
+    else if (d && d.crowdNew) { d.crowdNew.x1 = S.mouse[0]; d.crowdNew.y1 = S.mouse[1]; }
+    else if (d && d.hz) hzFit(S.scale.camera ? Math.max(-S.scale.height * 3, Math.min(S.scale.height * 3, S.mouse[1]))
+      : Math.max(S.scale.height * 0.02, Math.min(S.scale.height * 0.85, S.mouse[1])));
+    else if (d && d.crop) { d.crop.x = Math.round(Math.max(0, Math.min(S.scale.width - d.crop.w, S.mouse[0] - d.dx)));
+      d.crop.y = Math.round(Math.max(0, Math.min(S.scale.height - d.crop.h, S.mouse[1] - d.dy))); }
+    else if (d && d.crowd) {
+      const hz = S.scale.horizon_y !== null ? S.scale.horizon_y + 10 : 0;
+      const ddx = S.mouse[0] - d.px, ddy = Math.max(hz - d.r0[1], Math.min(S.scale.height - d.r0[3], S.mouse[1] - d.py));
+      d.layer.region = [d.r0[0] + ddx, d.r0[1] + ddy, d.r0[2] + ddx, d.r0[3] + ddy];
+    }
+    else if (d && d.size) { d.size.autoScale = false; d.size.h = Math.max(8, d.size.y - S.mouse[1]); renderProps(); }
+    else if (d && d.layer) {
+      let ny = S.mouse[1] - d.dy;
+      if (S.scale.horizon_y !== null) ny = Math.max(S.scale.horizon_y + 10, ny);
+      d.layer.x = S.mouse[0] - d.dx; d.layer.y = Math.min(S.scale.height, ny);
+      renderProps();
+    }
+    draw();
+  });
+  window.addEventListener("mouseup", () => {
+    if (S.drag && S.drag.page && S.mode === "page" && window.CSPages) { S.drag = null; return window.CSPages.mouseup(); }
+    if (S.drag && S.drag.crowdNew) { const c = S.drag.crowdNew; S.drag = null; newCrowd(c.x0, c.y0, c.x1, c.y1); setTool("move"); return; }
+    if (S.drag && S.drag.crowd) { crowdPreview(S.drag.layer); renderProps(); }
+    if (S.drag && S.drag.hz) { const y = S.scale.horizon_y; S.drag = null; S.hzBase = null; saveHorizon(y); return; }
+    if (S.drag && S.drag.crop) { S.drag = null; renderProps(); save(); return; }
+    if (S.drag && S.drag.layer) { renderLayers(); save(); }
+    if (S.drag && S.drag.size) { renderProps(); save(); }
+    if (S.drag && S.drag.brush && S.drag.alt) S.erase = false;
+    S.drag = null;
+  });
+  cv.addEventListener("wheel", (e) => {
+    e.preventDefault(); const r = cv.getBoundingClientRect();
+    zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  cv.addEventListener("mouseleave", () => { S.mouse = null; draw(); });
+  cv.addEventListener("contextmenu", (e) => { if (S.floorEdit) e.preventDefault(); });
+  cv.addEventListener("dblclick", (e) => {                 // floor editing: add a point on the nearest edge
+    if (!S.floorEdit) return;
+    const r = cv.getBoundingClientRect(), [px, py] = toPlate(e.clientX - r.left, e.clientY - r.top), P = S.floorEdit.pts;
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < P.length; i++) {
+      const [ax, ay] = P[i], [bx, by] = P[(i + 1) % P.length], vx = bx - ax, vy = by - ay;
+      const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy || 1)));
+      const d = Math.hypot(px - ax - t * vx, py - ay - t * vy); if (d < bd) { bd = d; best = i; }
+    }
+    P.splice(best + 1, 0, [px, py]); draw();
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
+    if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) { e.preventDefault(); if (!document.body.classList.contains("create-mode")) saveNow(); return; }
+    if (document.body.classList.contains("create-mode")) return;      // the Assets mode has its own controls
+    if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+    if ((e.ctrlKey || e.metaKey) && (e.key === "y" || e.key === "Y")) { e.preventDefault(); redo(); return; }
+    if (e.code === "Space") { S.spaceDown = true; cv.style.cursor = "grab"; e.preventDefault(); }
+    else if (e.key === "v" || e.key === "V") setTool("move");
+    else if (e.key === "p" || e.key === "P") setTool("place");
+    else if (e.key === "h" || e.key === "H") setTool("pan");
+    else if ((e.key === "c" || e.key === "C") && S.mode !== "page") setTool("crowd");
+    else if (e.key === "f" || e.key === "F") fit();
+    else if (e.key === "m" || e.key === "M") toggleMinimap();
+    else if (e.key === "l" || e.key === "L") togglePanelList();
+    else if (e.key === "b" || e.key === "B") { S.erase = false; setTool("brush"); }
+    else if (e.key === "e" || e.key === "E") { setTool("brush"); S.erase = !S.erase; hint(S.erase ? "Eraser" : "Brush"); draw(); }
+    else if (e.key === "[") { S.brush = Math.max(4, S.brush - 6); draw(); if ($("fBrush")) $("fBrush").value = S.brush; if ($("fpSize")) $("fpSize").value = S.brush; }
+    else if (e.key === "]") { S.brush = Math.min(S.floorPaint ? 300 : 200, S.brush + 6); draw(); if ($("fBrush")) $("fBrush").value = S.brush; if ($("fpSize")) $("fpSize").value = S.brush; }
+    else if (e.key === "+" || e.key === "=") { const r = cv.getBoundingClientRect(); zoomAt(1.2, r.width / 2, r.height / 2); }
+    else if (e.key === "-") { const r = cv.getBoundingClientRect(); zoomAt(1 / 1.2, r.width / 2, r.height / 2); }
+    else if (e.key === "Delete" || e.key === "Backspace") S.mode === "page" && window.CSPages ? window.CSPages.deleteSel() : deleteSel();
+    else if ((e.key === "t" || e.key === "T") && S.mode === "page") setTool("bubble");
+    else if (e.key === "Escape") { S.pick = null; renderChars(); setTool("move"); }
+  });
+  window.addEventListener("keyup", (e) => { if (e.code === "Space") { S.spaceDown = false; setTool(S.tool); } });
+
+  document.querySelectorAll(".tool[data-tool]").forEach((b) => b.onclick = () => setTool(b.dataset.tool));
+  $("plToggle").onclick = () => togglePanelList();
+  $("plAdd").onclick = () => (S.mode === "page" && window.CSPages ? window.CSPages.addPage() : addPanel(false));
+  $("fit").onclick = fit;
+  $("makePanel").onclick = makePanel;
+  $("renderAll").onclick = renderAll;
+  // app menu (File / Edit / View): click to open, hover to switch while one is open
+  function closeMenus() { document.querySelectorAll(".menu.open").forEach((m) => m.classList.remove("open")); }
+  document.querySelectorAll(".menu > .mtop").forEach((b) => {
+    b.onclick = (e) => { const m = b.parentElement, was = m.classList.contains("open"); closeMenus(); if (!was) m.classList.add("open"); e.stopPropagation(); };
+    b.onmouseenter = () => { const m = b.parentElement; if (document.querySelector(".menu.open") && !m.classList.contains("open")) { closeMenus(); m.classList.add("open"); } };
+  });
+  window.addEventListener("mousedown", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
+  const CMD = {
+    projSave: saveNow, projPack: packProject, projNew: newProject, projRen: renameProject, projClose: () => closeTab(S.project.id), projDel: deleteProject,
+    pageExport: () => $("pageExport").click(), undo, redo,
+    panelAdd: () => addPanel(false), panelDup: () => addPanel(true), panelRen: () => renamePanel(), panelDel: () => deletePanel(),
+    pageAdd: () => window.CSPages.addPage(), pageDup: () => window.CSPages.dupPage(S.pageId),
+    pageRen: () => window.CSPages.renamePage(S.pageId), pageDel: () => window.CSPages.deletePage(S.pageId),
+    delSel: () => (S.mode === "page" && window.CSPages ? window.CSPages.deleteSel() : deleteSel()),
+    zoomIn: () => zoomBy(1.2), zoomOut: () => zoomBy(1 / 1.2), fit, minimap: () => toggleMinimap(),
+    resetLayout: () => { LS.set("layersH", 0); if (window.CSSidebar) CSSidebar.reset(); layoutSide(); resize(); },
+    // the user manual opens in its own tab (reused by later clicks), at a section
+    docs: () => openDocs(""), docsStart: () => openDocs("1-getting-started"), docsKeys: () => openDocs("all-shortcuts"),
+    docsLimits: () => openDocs("16-limitations"), docsTrouble: () => openDocs("17-troubleshooting"),
+    setupCheck: () => window.CSSetup && CSSetup.open(),
+  };
+  function openDocs(section) { const w = window.open("/comic/docs" + (section ? "#" + section : ""), "comicStudioDocs"); if (w) w.focus(); }
+  window.addEventListener("keydown", (e) => { if (e.key === "F1") { e.preventDefault(); openDocs(""); } });
+  document.querySelectorAll(".mdrop button[data-cmd]").forEach((b) => b.onclick = () => { closeMenus(); CMD[b.dataset.cmd](); });
+  $("mmClose").onclick = () => toggleMinimap(false);
+  $("locUpdate").onclick = async () => {
+    const { id, view, lighting } = S.loc;
+    if (await exportLocAsset(id)) { await loadLocation(id, view, lighting); status("Location updated from Assets."); }
+  };
+  window.addEventListener("beforeunload", () => { if (saveTimer) { storePanel();
+    navigator.sendBeacon && fetch(`/comic/api/project/${S.project.id}`, { method: "PUT", keepalive: true,
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: S.project.name, panels: S.project.panels, pages: S.project.pages || [] }) }); } });
+  $("zoomIn").onclick = () => zoomBy(1.2);
+  $("zoomOut").onclick = () => zoomBy(1 / 1.2);
+  ["showSpots", "showRuler", "showHorizon", "showFloor"].forEach((id) => ($(id).onchange = draw));
+  $("loc").onchange = () => loadLocation($("loc").value);
+  $("view").onchange = $("lighting").onchange = () => loadLocation($("loc").value, $("view").value, $("lighting").value);
+  window.addEventListener("resize", () => { layoutSide(); resize(); });
+
+  S.mode = "panel";
+  window.CS = { S, $, api, status, hint, save, draw, fit, renderLayers, renderProps, runRecipe, pictureAsView, poseGallery, bwFields, wireBwFields, BW_DEF, poseFromPicture, charBox, figurePx, previewAngle, storePanel, setTool, ctx, reloadBank, resize, esc, renderPanelList, enableReorder, moveItem };
+  layoutSide(); toggleMinimap(mmOn); togglePanelList(LS.get("panelList", "1") === "1"); setTool("move");
+  init().catch((e) => { status("error: " + e.message); console.error(e); });
+})();

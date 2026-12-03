@@ -1,0 +1,4 @@
+# Python packages Comic Studio uses beyond ComfyUI's own (torch, numpy, Pillow, aiohttp come with ComfyUI).
+pyyaml
+scipy
+opencv-python

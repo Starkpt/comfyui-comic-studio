@@ -1,0 +1,90 @@
+# Series-wide defaults. Each panel workflow reads these unless the panel overrides them.
+name: untitled_series
+version: 1
+
+mode: color                     # color | bw   (bw = B&W/screentone pass at the end)
+
+# Placement guides (input/comic_poses/placed/) are drawn for a person of this height; characters scale by height_m / this.
+reference_height_m: 1.70
+
+generation:
+  checkpoint: "Diving-Illustrious Anime_v13+VAE.safetensors"   # alternative: prefect_illustrious_v8.fp16.safetensors
+  training_base: NoobAI-XL-v1.1.safetensors                      # character LoRAs are trained on this
+  sampler: euler_ancestral      # Diving recommends Euler a / DPM++ 2M / DPM++ SDE
+  scheduler: karras
+  steps: 26
+  cfg: 5.0
+  clip_skip: 2
+
+prompt:
+  quality_pos: "masterpiece, best quality, amazing quality, very aesthetic, absurdres"
+  quality_neg: "worst quality, low quality, normal quality, lowres, bad anatomy, bad hands, extra digits, fewer digits, signature, watermark, username, text, jpeg artifacts, blurry, lens flare, light particles, glare"
+  bw_pos: "monochrome, greyscale, manga, screentone, ink, lineart"   # added when mode = bw
+  # Added when exactly one character is in the shot (reference renders, solo panels).
+  # Without them the checkpoint likes to draw character sheets (the first school test had two Ichigos).
+  solo_pos: "solo"
+  solo_neg: "multiple views, character sheet, reference sheet, 2boys, 2girls, multiple boys, multiple girls"
+
+# Toggles on the Comic Character node. pos/neg are added; `conflicts` are removed from the positive prompt
+# (e.g. framing tags typed in extra_tags that would fight the toggle).
+toggles:
+  full_body:
+    pos: "full body, standing"
+    neg: "cropped, out of frame, cropped legs, cropped feet, close-up, portrait"
+    conflicts: "upper body, cowboy shot, portrait, close-up, bust, head shot, face focus, lower body, feet out of frame"
+  simple_background:
+    pos: "simple background, white background"
+    neg: "scenery, detailed background, outdoors, indoors, building, sky, cloud, tree, room, city, ruins, landscape"
+    conflicts: "scenery, outdoors, indoors, ruins, city, sky, cloud, night sky, forest, street, room, landscape, dust, smoke, rain, wind, dramatic lighting"
+
+# Gaze (default_off.gaze below): characters ignore the viewer by default (they look ahead, at each other, at things). Eye contact only when a
+# prompt asks for it (e.g. intimate face-to-face scenes): put "looking at viewer" or "eye contact" in the tags.
+# Back views face away by default; add "looking back" to the tags for an over-the-shoulder look.
+# default_off: effects that only happen on request. Each adds `neg` unless the tags contain one of its `unless` tags.
+default_off:
+  gaze:
+    neg: "looking at viewer, eye contact"
+    unless: "looking at viewer, eye contact, looking back"   # looking back (over the shoulder) only when asked
+  glossy_skin:                       # user 2026-11-27: glossy only on command, and only on skin
+    neg: "shiny skin, glossy skin, oily skin"
+    unless: "shiny skin, glossy skin, oily skin"
+  glossy_clothes:                    # never on: put a tag here in `unless` if you ever want it
+    neg: "shiny clothes, glossy clothes, latex, wet clothes, see-through, plastic"
+    unless: "latex"
+
+# Tag rules: when the positive prompt contains the tag, `neg` is added to the negative prompt.
+# Prompts are tag lists, not sentences: "sword pointing forward" turns into the gesture tag "pointing",
+# so describe weapons with "blade visible, long blade" instead and keep "pointing" out of hands that hold things.
+tag_rules:
+  holding sword: { neg: "pointing, pointing forward, index finger raised" }
+  holding weapon: { neg: "pointing, pointing forward, index finger raised" }
+  # color names that contain a scene word leak it into the background ("forest green sweater" drew a forest even with
+  # forest in the negative), so the word is swapped for a safe color name before the prompt is built.
+  forest green:   { replace: "(dark green:1.1)", neg: "forest, trees, nature" }
+  sea green:      { replace: "teal green", neg: "sea, ocean, beach" }
+  sky blue:       { replace: "light blue", neg: "sky, clouds" }
+  # beige drifts to salmon/peach on this checkpoint ("pink" alone is not used: it would fight pink lips)
+  beige skirt:    { neg: "pink skirt, salmon, peach skirt, salmon pink" }
+  # strong outfit colors bleed onto white shoes as trim (Iris's green sweater -> green-striped sneakers)
+  white sneakers: { neg: "green shoes, green sneakers, colored sneakers, sneaker trim, colored stripes on shoes, multicolored footwear, black trim, black stripes, two-tone sneakers, black accents on shoes" }
+
+# Panel aspect presets, all about 1 megapixel (SDXL native). Width x height.
+aspect_presets:
+  square:         [1024, 1024]
+  portrait:       [896, 1152]
+  portrait_tall:  [832, 1216]
+  tall:           [768, 1344]
+  tall_strip:     [640, 1536]   # narrow vertical panel
+  landscape:      [1152, 896]
+  landscape_wide: [1216, 832]
+  wide:           [1344, 768]
+  wide_strip:     [1536, 640]   # establishing shot / horizontal band
+
+detailer:
+  face_model: ultralytics/bbox/face_yolov8m.pt
+  hand_model: ultralytics/bbox/hand_yolov8s.pt
+  person_model: ultralytics/segm/person_yolov8m-seg.pt
+  sam_model: sam_vit_b_01ec64.pth
+  denoise: 0.4
+
+upscale_model: 4x-AnimeSharp.safetensors

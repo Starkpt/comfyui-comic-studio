@@ -1,0 +1,693 @@
+# Comic Studio: User Manual
+
+Comic Studio is a comic and manga panel editor with AI built in. You create characters, places, clothing, items and
+creatures once, then place them in panels where they keep their look, their real-world size and their place in the
+scene. Panels are rendered, blended, detailed and finally laid out on pages with speech bubbles.
+
+It runs locally on your computer inside ComfyUI and opens in the browser at **http://127.0.0.1:8188/comic**.
+
+---
+
+## Contents
+
+1. [Getting started](#1-getting-started)
+2. [The screen](#2-the-screen)
+3. [Projects, menus and shortcuts](#3-projects-menus-and-shortcuts)
+4. [Assets: the Library](#4-assets-the-library)
+5. [Assets: creating things](#5-assets-creating-things)
+6. [Assets: renders, references and LoRA training](#6-assets-renders-references-and-lora-training)
+7. [Panel mode: the canvas and the scene](#7-panel-mode-the-canvas-and-the-scene)
+8. [Panel mode: characters](#8-panel-mode-characters)
+9. [Panel mode: poses](#9-panel-mode-poses)
+10. [Panel mode: creatures, pairs and crowds](#10-panel-mode-creatures-pairs-and-crowds)
+11. [Panel mode: the location (plate) settings](#11-panel-mode-the-location-plate-settings)
+12. [Making the panel](#12-making-the-panel)
+13. [Finished panels: fixes, black & white, effect lines](#13-finished-panels-fixes-black--white-effect-lines)
+14. [Page mode](#14-page-mode)
+15. [Where your files are](#15-where-your-files-are)
+16. [Limitations](#16-limitations)
+17. [Troubleshooting](#17-troubleshooting)
+18. [Glossary](#18-glossary)
+
+---
+
+## 1. Getting started
+
+### What you need running
+1. **ComfyUI** (the Comic Studio instance) must be running. Comic Studio is served by it on port 8188.
+2. Open **http://127.0.0.1:8188/comic** in your browser.
+3. **Setup check** (Documentation menu): lists the node packs and models the app needs and marks what is missing.
+   It opens by itself (once per browser session) when something required is missing. Missing node packs: install
+   them with ComfyUI Manager, then restart ComfyUI. Missing models: **Download** (or **Download all missing
+   required**) fetches them from Hugging Face into ComfyUI's `models/` folder after you confirm; the panel checkpoint
+   comes from Civitai, so its link opens in your browser (you need to be logged in). Downloads keep running when you
+   close the window. Two small models (DWPose, Depth Anything) download themselves the first time they are used.
+4. **First run on a new ComfyUI**: when there is no `ComfyUI/user/comic_bank` folder yet, the app creates it with the
+   starter data (project defaults, option lists, the pose library with its gallery pictures). Existing files are
+   never overwritten.
+
+### Your first panel in ten steps
+1. Go to **Assets → Create → Character** and build a character step by step (race, gender, build, head, body, outfit).
+   Render a preview, keep it, save. Switch **Use in panels** on so the character appears in Panel mode.
+2. Go to **Assets → Create → Location**, build a place, render and keep a picture, then **Use as panel location**.
+3. Switch to **Panel** mode. Pick the location in the **Location** menu of the top bar.
+4. In the **Characters** list (left), pick your character, then click on the floor: a placeholder appears, already at
+   the right size for the person's height and their distance from the camera.
+5. Drag the placeholder along the floor: it grows when it comes nearer, shrinks when it goes further back.
+6. With the character selected, choose a **Pose** (or open the **Gallery…**), outfit and other settings on the right.
+7. Click **Render**. After about a minute the placeholder becomes the rendered, cut-out character.
+8. Add more characters, a crowd, a creature, the same way.
+9. Click **Make Panel** (top right): the characters are blended into the scene, upscaled and their faces and hands
+   are detailed.
+10. Switch to **Page** mode, choose a layout, put the panel into a frame, add speech bubbles, **Export PNG**.
+
+### How long things take (RTX 3070, 8 GB)
+| Action | Time |
+|---|---|
+| Character or creature render | ~1 min |
+| Pair (two people together) | ~3 min |
+| Make Panel | ~1–2 min (+ ~2.5 min with Compose) |
+| Edit by instruction (Qwen) | ~1.5 min, 2–3 min with an Image 2 |
+| New camera angle (draw new areas) | ~2 min |
+| Black & white, effect lines | a few seconds |
+| Pose from picture | ~6 s (first time ~35 s) |
+| Create → Pose: describe / skeleton preview | ~25–30 s |
+| Create → Pose: adjust a pose (Qwen) | ~2 min |
+| LoRA training (1000 steps) | ~40 min |
+
+Jobs run one after another. While one is running the app stays usable; the status line (bottom of the canvas and
+top-right) shows progress.
+
+---
+
+## 2. The screen
+
+```
+┌ menu bar: File · Edit · View ──────────────────────────── project status (saved / saving) ┐
+├ project tabs ──────────────────────────────────────────────────────────────────────────────┤
+├ mode bar: Assets | Panel · Page · Keyframes  + context bar (canvas size, print size, scale) ┤
+├ location bar (Panel mode): Location · View · Lighting · Spots · Scale ruler · Horizon · Floor ┤
+│ tools │ panels list │            canvas (zoom, pan, minimap)            │ Layers / Properties │
+└───────┴─────────────┴───────────────────────────────────────────────────┴─────────────────────┘
+```
+
+- **Modes**: **Assets** (its own button on the left: Library and Create), then **Panel** (one panel at a time),
+  **Page** (pages with frames and bubbles) and **Keyframes** (animation, coming soon; greyed out).
+- **Tools** (left strip): Move (V), Place character (P), Pan (H), Brush (B; E toggles the eraser), Crowd (C), and in
+  Page mode the Bubble tool (T).
+- **Panels list** (left, Panel mode) / **Pages list** (Page mode): thumbnails; drag to reorder; pencil = rename,
+  copy = duplicate, × = delete. **+ New panel** / **+ New page**. Toggle the list with **L**.
+- **Right sidebar**: **Layers** (top) and **Properties** (bottom). Drag the divider between them.
+- **All sidebars work the same way** (Panel, Page, Library and Create): drag the inner edge to make a sidebar wider or
+  narrower (each has limits, e.g. the right sidebar 240–720 px, the panels list 140–250 px); **double-click the edge**
+  for its default width. Widths are remembered. Most sidebars can also **collapse** to a thin rail: hover the inner
+  edge and click the small arrow button; click the rail to open it again. (The panels list hides with **L** instead;
+  Quick edit closes with its ×.) **View → Reset sidebar layout** restores every sidebar's default width and opens them.
+- **Minimap** (bottom right of the canvas, **M**): the whole picture with the visible area; click to jump.
+
+---
+
+## 3. Projects, menus and shortcuts
+
+A **project** holds all panels and pages of one story. Every change is saved automatically (the status shows
+"saved"); **Ctrl+S** saves immediately. Several projects can be open as **tabs**.
+
+### File menu
+| Command | What it does |
+|---|---|
+| Save (Ctrl+S) | save now |
+| New project… | a new, empty project in a new tab |
+| Rename project… | rename the current project |
+| Close tab | close the project (it stays on disk) |
+| Pack project images | copy the images the project uses into the project folder of the repository, so the project opens complete on another computer |
+| Export page PNG | (Page mode) the current page as a print-ready PNG |
+| Delete project… | moves the project to the trash folder (not deleted for good) |
+
+### Edit menu
+Undo (**Ctrl+Z**), Redo (**Ctrl+Y**), Add / Duplicate / Rename / Delete panel (Panel mode) or page (Page mode),
+Delete selected (**Del**).
+
+### View menu
+Zoom in (**+**), Zoom out (**−**), Fit to window (**F**), Minimap (**M**), Reset sidebar layout.
+
+### Documentation menu
+**User manual** (**F1**) opens this manual as a page in its own browser tab, with a contents sidebar and search
+(Enter / Shift+Enter jump between matches). **Getting started**, **Keyboard shortcuts**, **Limitations** and
+**Troubleshooting** open it at that chapter. The page always shows the current manual.
+
+### All shortcuts
+| Key | Action |
+|---|---|
+| V / P / H | Move tool / Place character / Pan |
+| C | Crowd tool (drag an area on the floor) |
+| B / E | Brush / toggle eraser (for "Fix an area") |
+| [ and ] | brush smaller / bigger (also the floor brush) |
+| T | Bubble tool (Page mode) |
+| Space (hold) | pan while held; mouse wheel = zoom |
+| F / M / L | fit / minimap / panels list |
+| F1 | this user manual |
+| + / − | zoom |
+| Del or Backspace | delete the selection |
+| Esc | cancel the current tool or action |
+| Ctrl+Z / Ctrl+Y / Ctrl+S | undo / redo / save |
+
+---
+
+## 4. Assets: the Library
+
+**Assets → Library** lists everything you have made.
+
+- **Sections**: Characters, Locations, Items (with sub-sections Clothing, Accessories, Objects) and Creatures.
+  Search by name at the top of the list.
+- Click an asset to see it in the center: its main picture and its **reference gallery** (all kept renders).
+- **Reference gallery**: grid or list view; **click a picture to view it full size** (arrow keys browse, Esc closes);
+  the **checkbox** at its top left selects it; drag to reorder (newest first), delete selected
+  (deleted pictures move to a trash folder, they are not destroyed). Click a picture to open it large; in the viewer
+  you can make it the **main picture**.
+- **Quick edit** (the sidebar button; hidden by default): the asset's Details (name, notes, extra tags, negative
+  tags, height or size) and Options (the full option tree, see 5.7).
+- **Use in panels** (characters): switches the character on for Panel mode (it appears in the Characters list there).
+  Switch it off to hide it from Panel mode; nothing is deleted.
+- **Edit** reopens an asset in its step-by-step creator, with all choices restored, including assets that were made
+  in the older Library editor.
+- **Duplicate** makes a copy to start a variation; **Delete** moves the asset to the trash folder.
+
+### The reference characters
+Eight characters (Aria Windmere, Grok Ironjaw, Mika Tanaka, Unit K-7, Brannoc Stonebeard, Seraphine Lux, Kaito
+Kurogane, Lady Vesper) are visual references for what the options look like when rendered. Keep them; use
+**Duplicate** to start from one.
+
+---
+
+## 5. Assets: creating things
+
+**Assets → Create** asks what to make: **Character**, **Location**, **Item** (then **Clothing**, **Accessory** or
+**Object**), **Creature** or **Pose** (see 5.5). Every creator works the same way:
+
+- **Steps** are listed in the left sidebar and in the stepper above the center; click any step to jump.
+- The center shows **drawn tiles** for each choice (little pictures of the hairstyle, the body shape, the item…).
+  Hover a tile to see the prompt tags it adds.
+- The right sidebar shows **Review** (what you picked), **Save** (name, notes) and the **Prompt** that will be used.
+- The **Canvas & scale** box (left, above the steps) sets the render size and, for characters and creatures, the real
+  height or size in metres (used for scale in panels).
+- **Clear this step** resets only the current step. Your work in progress is remembered when you leave and come back.
+
+### 5.1 Character
+| Step | Choices |
+|---|---|
+| **1 Base** | **Race** first (Human, Elf, Dark elf, Orc, Goblin, Dwarf, Angel, Demon, Succubus/Incubus, Oni, Vampire, Dragon-kin, Cat-, Fox-, Wolf- and Rabbit-folk, Anthro, Fairy, Merfolk, Lamia, Harpy, Centaur, Slime, Ghost, Undead, Android, Robot), then **Gender** (only the genders the race allows: Male, Female, Other), then **Somatotype** (lean / V-shaped / round frame) and **Composition** (skinny … muscular, overweight). |
+| **2 Head** | hair length, style, texture, bangs, extras, color (a second color for multicolored hair), eyes, face shape, facial hair (male), expression, face marks |
+| **3 Body** | age, height (+ exact metres), skin tone, tan, chest, markings and tattoos, limbs (prosthetics, mechanical arm, wings…) |
+| **4 Outfit** | your saved clothing/accessory/item pieces, full outfits, top / outerwear / bottom / legwear / footwear (each with a color), headwear, accessories, held items |
+| **5 Extra details** | free tags and negative tags (written as typed), plus your own options from the Library trees |
+
+- **Guided start**: everything after Race and Gender is **greyed out (not hidden)** until both are picked, because
+  many options depend on them (some options look different or exist only for one gender). You can still look at
+  everything.
+- **One label per idea**: options such as "Mature", "Tall" or "Athletic" appear once; the character's gender decides
+  the exact tags behind them (e.g. "mature male" / "mature female").
+- **One-sided details**: limbs and markings that can be on one side (a mechanical arm, a tattoo, a scar) offer
+  **Right / Both / Left** (the character's own right and left). They are painted onto that limb afterwards (see 16).
+- **Base layer**: characters wear a plain base layer (simple underwear) until clothing is added; it can be switched
+  off in Quick edit.
+- **Held weapons**: single held weapons (one katana, one sword…) add "dual wielding" to the negatives so the
+  character holds one. Very large items (80 % or more of the character's height) are described as huge/oversized.
+
+### 5.2 Location
+Steps cover **Interior / exterior**, the **place** (indoor places, outdoors & nature, buildings & landmarks, other
+worlds such as space or underwater), **time of day**, **season**, **weather**, **light & shadow** and **light
+sources**, the **canvas** size, the camera **angle**, **distance** (wide / very wide shot) and **lens & depth**,
+**scene details** (cherry blossoms, falling leaves…), and free **extra** and **negative tags**. After rendering,
+**Location tools** (center) offer:
+- **Variants**: repaint the kept picture at another time of day, weather or season while the line art keeps the
+  place (e.g. day → night). Each kept variant becomes a **lighting** of the location in Panel mode.
+- **Depth**: a depth map of the picture (used for the horizon and the floor).
+- **Use as panel location**: makes it available in Panel mode (horizon, floor and scale are detected
+  automatically). Later changes: **Update from Assets** in Panel mode's location bar re-exports it.
+
+### 5.3 Clothing, accessories, objects
+Pick the type of piece (by body slot for clothing: head, torso, legs, feet, hands…; by body spot for accessories),
+its material, shape and color. Clothing renders **Worn** (on a plain model of the chosen gender) or **Laid out**;
+accessories as a **Close-up**; objects as a **Still life**. Saved pieces can be put on characters (Outfit step) or used
+as **Image 2** in edits and Compose.
+
+### 5.4 Creature
+Pick the animal or fantasy creature (dragon, wyvern, unicorn, griffin, phoenix, golem, slime…), its **pose**
+(standing, sitting, lying, sleeping, running, flying, swimming), features (wings, horns, glowing eyes, collar,
+scales, feathers) and color. Set its **size in metres** in the Canvas & scale box: Panel mode uses it to size the
+creature against the scene.
+
+### 5.5 Pose
+Makes your own poses for the pose library, shown with the same plainly dressed neutral figure as the pose gallery.
+Pick a method in the left sidebar:
+- **Describe**: write the pose (*sitting on the floor, hugging her knees*), choose a **frame** (tall, wide, square)
+  and a **seed**, then **Render pose**. The figure is drawn from your words and its skeleton is read from it.
+  Not right? Change the words or the seed (🎲).
+- **Adjust a pose**: pick a gallery pose that has a sample picture, write one change (*raise the left arm above the
+  head*) and **Render pose**. Left and right are the person's own. Takes ~2 min (Qwen).
+- **Skeleton editor**: **Start from** any library pose (**Load**), then drag the colored joints on the canvas.
+  **Alt+click** a joint removes it (for hidden limbs); the **+ joint** buttons put it back. **Mirror** flips left and
+  right. **Preview figure** renders the figure in that pose (the right sidebar's **tags** steer the details).
+- A Describe or Adjust result shows the figure and its skeleton. **Edit skeleton** opens that skeleton in the editor
+  for fine-tuning.
+
+**Save to pose library** (right sidebar: name, tags) adds it as `my_<name>` with the figure as its gallery picture.
+It then appears in Panel mode → Pose → Gallery under **Yours**, where you can rename it, mirror it, change its frame or
+delete it. When you start from one of your own poses, **Replace** overwrites it instead of making a new one.
+Only the body skeleton is saved from the editor (no hands or face lines). Describe and Adjust also keep the hands.
+
+### 5.6 Editing what you made
+Open an asset in the Library and click **Edit**: its creator opens with all steps filled in. Change anything, then
+save (same asset) or save under a new name.
+
+### 5.7 The option trees (advanced)
+Under Quick edit → **Options** you see the full option tree of a domain (body, face, hair, clothing, accessories,
+items, creatures, location): the curated groups first, then one folder **"More: Danbooru tag groups"** with every tag
+people use (thousands). Search covers everything.
+- **+** adds your own option (label + tags) inside a group; **✎** edits a label or tags; **×** hides an option
+  (tick "show hidden options" to bring it back). Your changes are stored separately and survive updates of the lists.
+- Options for another gender are hidden once a gender is picked.
+
+---
+
+## 6. Assets: renders, references and LoRA training
+
+### Renders
+The center of the Assets screen renders the current draft: **Render <name>** with a mode:
+
+| Kind | Modes |
+|---|---|
+| Character | Full body, Turnaround sheet, Face close-up |
+| Clothing | Worn, Laid out |
+| Accessory | Close-up |
+| Object | Still life |
+| Location | Scenery |
+| Creature | Full body |
+
+New renders appear under **New renders (N)**. On each: the **✓** button keeps it (adds it to the asset's reference
+gallery; the first kept picture becomes the main picture) and **Keep as main** keeps it and makes it the main
+picture; the bin discards it. New renders use the same card as the reference gallery: click the picture to view it
+full size, tick the checkbox to select it, then **Keep selected** or **Discard selected** for several at once (the grid
+/ list switch applies to both). Renders you do not keep are simply not saved to the asset (they stay in the output
+folder).
+
+### LoRA training (making a character, item or place truly consistent)
+A **LoRA** is a small add-on model that teaches the AI one specific character, outfit or object. Tags get you close;
+a LoRA gets you the same face and design every time.
+1. **LoRA training set**: the app plans a set of images (poses, angles, scenes) from the asset, renders them and
+   writes their captions automatically. Review the set; delete bad images.
+2. **Smoke test** (10 steps, ~2 min): checks memory and setup before a long run.
+3. **Train LoRA**: about 2.4 s per step (1000 steps ≈ 40 min). Progress, elapsed time and time left are shown;
+   **Cancel training** stops it. Other renders wait while training runs (one graphics card).
+4. The trained LoRA is linked to the asset and used automatically in its renders and in Panel mode.
+
+---
+
+## 7. Panel mode: the canvas and the scene
+
+### The context bar
+- **Canvas**: the plate size in pixels (set by the location's picture).
+- **Print size @ DPI**: how large the final panel prints (Make Panel outputs 2× the canvas).
+- **Scale**: the reference person height (1.70 m); character heights are compared to it.
+- **Horizon**: the camera's eye level, in pixels from the top.
+- **Auto depth**: nearer characters (lower on the floor) are drawn in front automatically.
+
+### The location bar
+**Location** (your locations; ones made in Assets but not yet used are exported when picked), **Update from Assets**
+(re-export after you changed the location in Assets), **View** (camera views of the place), **Lighting** (day, night,
+variants), and overlays: **Spots** (scale spots and focal points), **Scale ruler** (shows how tall a 1.70 m person is
+at the cursor's floor line), **Horizon**, **Floor**.
+
+### The scene scale (why characters are the right size)
+Every location view knows its floor perspective: how tall a person is at every floor line. Placing a character uses
+their real height (e.g. 1.85 m vs 1.65 m); dragging them deeper shrinks them, nearer grows them. Crowds and
+creatures use the same scale. See 11.4–11.5 for high and low camera angles.
+
+### Panels
+A project has any number of panels (left list). Each panel has its own location, view, lighting, characters,
+framing and settings. **Duplicate panel** copies everything (handy for the next moment of the same scene).
+
+### Layers
+The **Layers** list shows the plate (background, locked), characters, pairs, creatures, crowds and finished panels.
+- Eye icon = visible / hidden; lock icon = locked.
+- **Render** per layer; **Render all new/changed** renders every layer that is new or whose settings changed since
+  its last render (a badge "changed since render" marks them).
+- Click a layer (or the figure on the canvas) to select it; its settings appear in **Properties**.
+
+---
+
+## 8. Panel mode: characters
+
+Select a character layer to see its **Properties**:
+
+| Setting | Meaning |
+|---|---|
+| Height | the character's height in metres (from the bank; change it for a child, a giant…) |
+| Outfit | which of the character's outfits |
+| Items | their usual items, or none |
+| Colors | per-slot outfit colors, e.g. `top=forest green, skirt=beige` |
+| Pose | the pose (dropdown), **Gallery…** (visual pose picker, chapter 9), **From picture…** (pose from any image) |
+| Face toward | none / left / right: turned versions of poses where available, plus "looking to the side" |
+| Feet x, y | exact position of the feet on the plate |
+| Auto scale | size from height + depth (on) or by hand (off) |
+| Seed | the random seed; the dice gives a new one |
+| Extra tags | added to this character's prompt only (e.g. `smile, holding phone`) |
+| Version | earlier renders and edits of this layer; pick one to switch back |
+| Render / Re-render, Flip, Delete | |
+
+- **Size by eye**: a small square on top of the selected character's head is a **size handle**; drag it to size the
+  character by eye (Auto scale switches off). Then **Fit camera to this size** works out the camera height that makes
+  this size correct and resizes everyone else to match (see 11.5).
+- **Camera angle readout**: when the view has a camera height, the properties say how the camera sees this
+  character ("from above (+27°)"); renders then include that angle automatically.
+- **Hands raised, sitting**: the character's size comes from their pose's body scale, not from the outline of the
+  cut-out, so raised arms do not make them smaller and sitting figures are not stretched.
+
+### Edit by instruction (Qwen)
+At the bottom of a rendered character's (or creature's) properties:
+1. Write what to change in plain English, e.g. *"Make her smile and cross her arms"* or *"Change the outfit to a red
+   leather jacket, black jeans and boots"*. Quick buttons add common phrases (expressions, poses, "change the outfit
+   to…", "hold a…").
+2. Optional **Image 2**: a Library picture to copy (a jacket, a sword…).
+3. **Apply edit** (~1.5 min). The result is a new **version** of the layer; earlier ones stay in Version. Edits are
+   not "settings changes", so they do not mark the layer as changed. **Re-render** starts from scratch again.
+
+---
+
+## 9. Panel mode: poses
+
+### The pose gallery
+Character properties → Pose → **Gallery…** opens all poses as pictures.
+- Each tile shows a **sample render** (a plainly dressed neutral figure in that pose) or the skeleton
+  (tick **skeletons** to see them). **Make sample renders (N)** renders the missing samples (~25 s each).
+- **Groups**: All, ★ Favourites, Recent, Standing, Sitting, Action, Lying, Yours. **Search** by name or tags.
+- Click a pose to use it (the character needs a re-render). Click the ★ on a tile to make it a favourite.
+- **Your poses** have buttons: ✎ rename and edit tags, ⇄ mirrored copy (facing the other way, left and right kept
+  correct), ▭ frame (wide / tall / square), ✕ delete (moved to a trash folder). Built-in poses cannot be changed.
+
+### Pose from picture
+Character properties → Pose → **From picture…** (or in the gallery):
+1. Pick any image: a photo, a manga page, a screenshot.
+2. Every person found is shown as a skeleton (body, hands, face), left to right.
+3. For the one you want: a **name**, **tags** that describe the pose for the prompt (e.g. *sitting, hugging knees*) and
+   a **frame**: **auto** (fits the skeleton, with room for raised hands), **wide** (lying, kicking), tall, square.
+4. **Save & use**: it joins the pose list as `my_<name>` for every character and is set on the selected one.
+
+The render's picture shape follows the pose's frame (same pixel count), so a pose with extra headroom renders taller.
+
+---
+
+## 10. Panel mode: creatures, pairs and crowds
+
+### Creatures
+Creatures from the Library appear in the Characters list under **Creatures**. Place, size (from their real size) and
+render them like characters. Their properties add:
+- **Pose**: standing, sitting, lying, sleeping, running, flying, swimming (or "as in the Library"). Anything else:
+  Edit by instruction ("rearing up", "leaping").
+- **Rider**: pick a rendered character of the panel → **Seat them on its back** (~2 min). The character is drawn
+  riding the creature (their render is the reference), the layer keeps the creature's real size (its height grows by
+  the rider), and the character's own layer is hidden.
+
+### Pairs
+A **pair** layer renders two characters together in one picture, for poses where they touch (hug, handshake, carry).
+Select one of the two characters; under **Pair (drawn together)** choose **With** (the other character in the panel)
+and the pair **Pose** ("(touch)" marks touching poses), then **Make pair**. Both become one layer, rendered together
+with each one's own LoRA and real height. In touch poses the person on the right does the action; use **Swap sides**
+on the pair if needed. Make Panel details both faces separately.
+
+### Crowds
+Press **C** and drag an area on the floor. A **crowd** layer plans background people inside it:
+- **Count**, **style** (e.g. street casual), **facing**, number of **look groups**, **seed**. Grey figures preview the
+  plan; they are placed only on the floor (with space from walls), sized by the scene scale, and spaced so nobody is
+  mostly hidden.
+- **Render** draws the whole crowd in one pass into the real background (so light and size match), in up to three
+  depth bands. If the area is too small, fewer people are placed and the layer says why (including "people here are
+  about as tall as the whole picture" with a very low camera).
+
+---
+
+## 11. Panel mode: the location (plate) settings
+
+Select the **plate** layer to see the location's settings.
+
+### 11.1 Framing (this panel)
+Shot: **Full, Wide, Medium, Close-up, Extreme close-up**, and an **Aspect** (same as the plate, 3:4 portrait, 4:3
+landscape, 1:1 square, 9:16 tall, 16:9 wide, 3:1 strip, 1:3 tall strip). Medium and close-up shots center on the last character you selected. **Move frame** to adjust. Make Panel
+crops the final image to the frame.
+
+### 11.2 Compose (this panel)
+Off: characters are pasted onto the plate and their edges blended (fast). **On**: Make Panel redraws them into the
+scene as one picture, so they can touch, turn and gesture (~2.5 min more).
+- **What happens**: e.g. *"Iris and Dorian face each other and shake hands, their friend waves at them"*. Use the
+  characters' names; each is tagged with where they stand.
+- **Background**: auto (kept exactly when there is no action text), keep exactly, or let it be redrawn.
+- **Shadows**: soft (lighter), normal, strong (as drawn).
+- **Image 2**: a Library picture that appears in the scene (the exact sword, a creature…).
+- **Identity passes** (experimental): extra passes with each character's render for sharper faces; may zoom in.
+- After Make Panel a **color check** compares each character's colors with their render and warns if an outfit
+  changed ("Compose changed colors of: …"); see the panel layer's properties.
+
+### 11.3 Detail passes
+**Fix hands** (on by default): each character's hands are redrawn with their own LoRA (+~15 s per character).
+Faces are always detailed at Make Panel.
+
+### 11.4 Horizon
+The camera's eye level. **Drag horizon** to move the yellow line, or type **Horizon y** (it may be above or below the
+picture for steep shots). **Reset to auto** returns to the detected one.
+
+### 11.5 Camera height
+**Auto** assumes an eye-level camera. For shots from above or below choose a preset: Worm's-eye 0.3 m, Low 0.9 m,
+Eye level 1.6 m, High 3.5 m, Very high 8 m, Bird's-eye 25 m, or type a height. **Lens** sets the angle of view;
+**Tilt** shows how much the camera looks up or down (from the horizon). With a camera height, sizes follow a real
+camera (a high camera makes people smaller toward the bottom, a low one makes them tower), cut-outs lean toward the
+picture's vertical vanishing point in tilted shots, and characters are rendered seen from above or below.
+
+### 11.6 This view's lightings
+For views made with **New camera angle**: the location's lightings with **Make** for missing ones (~2.5 min). The
+other lighting is made with the same camera move, and the new areas are drawn to match the view's first picture.
+
+### 11.7 New camera angle (same room, another shot)
+Sliders: **Turn** (±45°), **Tilt** (±30°), **Forward**, **Sideways** (±4 m), **Height** (−1.4 to +6 m).
+1. **Preview** (~2 s): the room re-drawn from the new position using its depth; pink = what the old camera never saw.
+2. **Draw the new areas** (~2 min): the AI fills only those parts; **Draw again** for another version.
+3. **Save as new view**: it appears in the View menu with its own horizon, camera and scale; depth and floor are
+   found automatically when you open it.
+
+**Add a picture as a view…**: any picture of the same place (a photo, a sketch, a render) becomes a new view: cropped
+to the location's size and, by default, redrawn in the location's own style from its lines (~30 s). Pick which
+lighting it shows. Horizon detected automatically (eye-level camera assumed).
+
+### 11.8 Focal points
+**Add focal point**, then click the canvas: composition guides for where the eye should go (shown with Spots).
+
+### 11.9 Floor (where people can stand)
+Detected automatically (by color and from a depth map, so floor between and under furniture is found).
+- **Edit points**: drag points; double-click an edge to add one; right-click a point to remove it.
+- **Paint floor**: a brush; **Add floor** / **Erase** (or hold Alt), **[ ]** for size, **Save floor**.
+- **Auto-detect**: detect again.
+Crowds only stand on the floor; characters dragged off it get a "feet off the floor" warning.
+
+### 11.10 Black & white (this panel)
+**Make Panel outputs black & white**: the panel is finished in manga black & white (the color version is saved too).
+Settings as in 13.2.
+
+---
+
+## 12. Making the panel
+
+**Make Panel** (top right) takes everything visible in the layout:
+1. Places the rendered layers on the plate (back to front), cleans their edges, adds contact shadows.
+2. Blends them in: an edge repaint, or with **Compose** a full redraw into one picture (11.2).
+3. Upscales to 2× and details every face (each with the character's own LoRA, camera angle and current outfit),
+   then every character's hands (11.3). Crowds get a light generic face pass; creatures none.
+4. Crops to the panel's framing; optional black & white.
+
+The result is a **panel layer** on top (locked). Hide it (eye icon) to edit the layout below; make another panel
+any time: older ones stay in the layer list. Unrendered placeholders are skipped (you are asked first).
+
+---
+
+## 13. Finished panels: fixes, black & white, effect lines
+
+Select a **panel** layer.
+
+### 13.1 Fix an area (inpaint)
+1. Brush tool (**B**): paint over the area to redo; **E** or Alt = eraser; **[ ]** = brush size.
+2. **Describe** what should be there (e.g. *black hair, plain wall behind*).
+3. **Character**: pick the character when repainting part of them (hand, hair, face) so their LoRA is used; leave
+   "none" for background and edges (a character's prompt there would draw a new tiny person).
+4. **Strength** (0.3–1), then **Inpaint**. The result is a new panel version.
+
+### 13.2 Black & white (manga)
+**Make B&W version** (a few seconds, no AI): ink lines, solid blacks and tones. Settings:
+- **Style**: Screentone (flat tones per area, classic manga), Halftone (dot size follows the shading), Gray ink wash.
+- **Tones**, **Dot size**, **Ink lines**, **Blacks**.
+A new panel layer is made; the color one stays. On a B&W layer the button reads **Redo from the color panel**.
+
+### 13.3 Manga effect lines
+- **Focus lines**: lines from the edges toward a center you set with **Pick on the panel**, with a clear area around
+  it (size, ragged edge).
+- **Speed lines**: tapered parallel strokes (direction, length).
+- Density, thickness, black or white lines; **Characters stay in front** (on by default: people are detected and the
+  lines run behind them).
+**Add effect lines** makes a new panel layer (a few seconds); each run draws new random lines.
+
+---
+
+## 14. Page mode
+
+### Page settings (click empty page space)
+- **Size**: Manga B5 (182 × 257 mm), A4, US comic (168 × 260 mm), Square; **DPI**; **Bleed** and **margin** (mm);
+  **Gutter** and **border** (mm); **Reading** direction: left to right, or right to left (manga).
+- **Layout**: 1 splash, 2 tiers, 3 tiers, 2×2 grid, 2×3 grid, Big top + 2, Manga 5, Manga 6 (or custom after
+  splitting). **Fill frames with panels in order** assigns panels in reading order.
+- Red dashes = trim (page edge), blue = safe area.
+- **Black & white page**: every panel on the page in black & white with one setting. The page keeps its own B&W
+  versions (your panels stay in color); it shows how many panels need an update, **Make / update B&W** refreshes them,
+  and Export makes any missing ones.
+
+### Frames
+Click a frame: choose its **Panel**, **Zoom** (1–3×), drag inside the frame to move the image, **Reset framing**,
+**Split |** / **Split ―** (into two frames), **Delete frame**. A frame shows its panel's newest final image.
+
+### Speech bubbles
+Bubble tool (**T** or 💬), click to add. Properties: **Type** (speech, thought, shout, caption), **Text**, **Font**
+(default, Comic Sans MS, Segoe UI, Arial, Arial Black, Georgia), **Size** (pt), **Line** (outline width, mm),
+**Width, height**; drag the bubble to move it and its tail tip to point it at the speaker; **To front**; Delete.
+
+### Export
+**Export PNG** (top right or File → Export page PNG): the page at its print size and DPI including bleed. It is
+downloaded and also saved to `output/comic_studio/pages/`.
+
+---
+
+## 15. Where your files are
+
+| What | Where (inside the Comic Studio folder) |
+|---|---|
+| Projects | `bank/projects/<project>.json` (deleted ones in `bank/projects/_trash/`) |
+| Panels, layers, renders | `ComfyUI/output/comic_studio/` (panels, layers, views, pages…) |
+| Exported pages | `ComfyUI/output/comic_studio/pages/` |
+| Library assets | `bank/assets/<kind>/<id>/` (picture gallery in `refs/`, training set in `dataset/`) |
+| Panel-mode characters / locations | `bank/characters/`, `bank/locations/` (views, floor, depth maps) |
+| Poses | `assets/comic_poses/single/` (+ samples in `assets/comic_poses/samples/`), tags in `bank/poses/single.yaml` |
+| Option lists | `bank/taxonomy/` (your own additions in `bank/taxonomy/user/`) |
+| LoRAs | `ComfyUI/models/loras/` |
+| Everything above that starts with `bank/` | is `ComfyUI/user/comic_bank/` as ComfyUI sees it |
+
+Renders live in ComfyUI's `output/` folder, not in the project file. Use **File → Pack project images** before moving
+a project to another computer.
+
+---
+
+## 16. Limitations
+
+Comic Studio runs large AI models on one consumer graphics card. These are the known limits, grouped by feature.
+
+### Hardware and speed
+- Built and tuned for an RTX 3070 (8 GB VRAM) with 16 GB RAM. The Qwen editing model needs about 21 GB of model data
+  per job and leans on RAM: it works, but 32 GB RAM would make it faster and safer.
+- One job at a time; renders wait while a LoRA trains. Times in chapter 1 are typical, not guaranteed.
+
+### Characters and consistency
+- Without a trained LoRA, a character is defined by tags: the face and small details can vary between renders.
+  Train a LoRA for characters you use a lot.
+- More than about three LoRAs at once fight each other; outfits and signature items are best trained together with
+  the character.
+- Back views and some turned poses often come out facing forward (the model tends to ignore back-facing skeletons);
+  the sample pictures of "standing back" and "walking away" show this too.
+- One-sided details (a mechanical arm) are painted inside the limb's mask from the pose skeleton; the render only
+  roughly follows the skeleton, so the detail can spill a little or miss part of the limb.
+- Very large items are described as "huge/oversized"; exact sizes of objects are not guaranteed.
+
+### Poses
+- Pose from picture finds people only, not animals (animal poses would need another model, and there is no animal
+  pose guide for these image models).
+- Raised hands far above the head can touch the frame edge; your own poses have a mirrored copy only if you make one.
+- Only single-person poses are in the gallery; pair poses are chosen in the pair layer.
+- Create → Pose: the figure only roughly follows words and instructions; left/right and unusual poses may need a few
+  seeds or a fix in the skeleton editor. The editor is 2D (no depth): crossing limbs and turned bodies are guesses for
+  the model. It edits body joints only (no fingers).
+
+### Edits and Compose (Qwen)
+- Edits keep identity well but not perfectly; very different poses or outfits can change details (hair color, shoe
+  style). Image 2 copies what its picture shows (a coat picture with shoes brings the shoes).
+- Never put names into instructions you expect to be drawn literally: the model can letter words onto the picture.
+  The app avoids this in its own instructions.
+- Compose can move people slightly and redraw small details; identity passes can zoom in (experimental).
+- The color check compares each person's main colors: outfit changes are caught, small parts (hair, accessories) can
+  slip through.
+- Cast shadows: "soft" and "normal" limit how much darker things get outside the people, but shadows can still be
+  heavier than wanted.
+
+### Scene, scale and camera
+- The floor is one area: painted separate pieces keep only the biggest.
+- The scale assumes a flat floor; stairs, slopes and several floor levels are not modelled.
+- High/low camera: cut-outs lean but are not truly foreshortened; the angle-aware render helps but a top-down view of a
+  standing character remains an approximation.
+- New camera angles: only moderate moves; everything outside the original picture is invented (turning 20° already
+  leaves half the frame to the AI; reverse shots are not possible). Thin smears can remain on sharp edges. Each extra
+  lighting of a new view is drawn separately.
+- A picture added as a view is cropped to the location's proportions; its horizon is estimated (check it) and an
+  eye-level camera is assumed.
+
+### Crowds, creatures, pairs
+- Crowds use generic looks (no LoRAs) and get only a light face pass; with a very low camera nobody may fit.
+- Creatures get no face pass; a rider's size relative to the creature is decided by the AI.
+- Pair poses are a fixed list; two characters touching outside those poses need Compose.
+
+### Finishing
+- Black & white is made from the color image: busy textures can turn into noisy ink (lower Ink lines), and the
+  result depends on the color panel's quality.
+- Effect lines are drawn, not AI: each run is random; the "characters in front" mask comes from person detection and
+  can miss unusual figures.
+- Fix an area works on the panel picture; large repaints may not match the surrounding style perfectly.
+
+### Pages and files
+- Pages show each panel's newest visible final image; a page can mix color and B&W unless "Black & white page" is on.
+- Speech bubbles are simple shapes (speech, thought, shout, caption) with five system fonts; there is no automatic
+  lettering, text fitting or hyphenation, and no hand-lettered comic fonts are included.
+- Renders live in ComfyUI's output folder: copying only the project file to another computer loses the images unless
+  you **Pack project images** first.
+
+---
+
+## 17. Troubleshooting
+
+| Problem | Try |
+|---|---|
+| The app does not load | Is ComfyUI running? Open http://127.0.0.1:8188 first. |
+| A render fails with a missing node or model | **Documentation → Setup check** shows what is missing and downloads models. |
+| "waiting in queue" for a long time | Another job (or a LoRA training) is running; it continues automatically. |
+| A render failed | The status line shows the error. Re-render with a new seed; for memory errors close other GPU programs. |
+| Characters are too big / small toward the back | Move the horizon (11.4) or set a camera height (11.5); or size one character by eye and **Fit camera to this size**. |
+| Characters float or stand in walls | Check the floor (11.9); the "feet off the floor" badge shows it. |
+| White edges around characters | Make Panel blends them; with Compose on they are redrawn into the scene. |
+| Wrong colors after Compose | See the color check; Make Panel again (new seed) or use identity passes. |
+| A pose is not followed | Lower complexity (fewer crossed limbs), try another seed, or use Edit by instruction. |
+| Shadows too dark | Compose → Shadows: soft. |
+| Location changed in Assets but not in panels | Location bar → **Update from Assets**. |
+| A character is missing in Panel mode | Library → the character → **Use in panels** on. |
+
+---
+
+## 18. Glossary
+
+| Term | Meaning |
+|---|---|
+| Asset | anything you create in Assets: character, location, clothing, accessory, object, creature |
+| Plate | the location's background picture for a view and lighting |
+| View | one camera position of a location (made in Assets, by New camera angle, or from a picture) |
+| Lighting | a version of a view at another time, weather or season |
+| Layer | one element of a panel (plate, character, pair, creature, crowd, finished panel) |
+| Render | the AI drawing a layer (about a minute for a character) |
+| Make Panel | turning the layout into one finished picture |
+| Compose | Make Panel's AI redraw that blends characters into one picture |
+| Seed | the random number behind a render; same seed + same settings = same result |
+| Tags | the short keywords the image model understands (e.g. `long hair, red scarf`) |
+| LoRA | a small trained add-on that teaches the model one specific character, item or place |
+| Pose skeleton | the colored stick figure that guides a character's pose |
+| Horizon | the camera's eye level in the picture |
+| Scale | how tall a person is at each floor line of a view |
+| Screentone | the dot patterns used for grey tones in printed manga |
+| Qwen (Qwen-Image-Edit) | the AI model used for edits, Compose and new camera angles |

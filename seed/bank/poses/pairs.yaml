@@ -1,0 +1,39 @@
+# Two-person poses: OpenPose halves in input/comic_poses/pair/<id>_a.png (left person, faces right) and <id>_b.png
+# (right person, faces left). gap = distance between the two people in figure heights (from poses.py PAIRS).
+# tags_* go into each character's render; hint_* go into the Qwen placement instruction (B is placed second, so B's
+# hint describes the contact with the person already in the scene).
+talking:
+  gap: 0.30
+  tags_a: "standing, looking at another, talking"
+  tags_b: "standing, looking at another, talking"
+  hint_a: "The person stands turned toward the right side of the scene, as if talking to someone there; face toward the viewer in three-quarter view."
+  hint_b: "The person faces the person already in image 1, as if in conversation with them, front three-quarter view with the face visible, looking at them (not at the viewer)."
+hand_on_shoulder:
+  gap: 0.24
+  tags_a: "standing, looking at another"
+  tags_b: "standing, hand on another's shoulder, reaching, looking at another"
+  hint_a: "The person stands turned toward the right side of the scene, both arms hanging relaxed at their sides, hands empty and away from the face; face toward the viewer in three-quarter view."
+  hint_b: "The person stands close to the person already in image 1 and rests one hand on that person's near shoulder, looking at them; front three-quarter view with the face visible. Their hand touches the shoulder; do not change the other person."
+  # contact fix: point (x, y) relative to the pair's center, in figure heights (y from the top of the head);
+  # Qwen redraws the whole panel with `fix`, and only the area around the point is pasted back
+  # joint: used when both people are drawn together in one pass (touching pairs)
+  joint: "The person from image 3 stands at the right, close beside the person from image 2, and rests one hand gently on top of the near shoulder of the person from image 2, his arm clearly coming from his own shoulder. The person from image 2 stands at the left with both arms relaxed at her sides. They look at each other."
+  contact: [-0.05, 0.19]
+  contact_radius: 0.16
+  fix: "Correct only the touch between the two people: the man on the right rests his near hand gently on the near shoulder of the woman on the left, fingers on top of her shoulder, his arm clearly attached to his own shoulder. The woman's arms hang relaxed at her sides and her hands are not near her face. Every hand belongs clearly to one person; no extra hands or arms. Keep both faces, hair, clothes, colors, poses and the background exactly unchanged."
+handing_item:
+  gap: 0.36
+  tags_a: "standing, reaching out, holding object, looking at another"
+  tags_b: "standing, reaching out, looking at another"
+  hint_a: "The person stands turned toward the right side of the scene and holds out a small object toward that side at chest height; face toward the viewer in three-quarter view."
+  hint_b: "The person reaches out to take the small object that the person already in image 1 is holding out; their hands nearly meet. Front three-quarter view with the face visible, looking at the other person."
+  joint: "The person from image 2 stands at the left and holds out a small object at chest height; the person from image 3 stands at the right and reaches out to take it, their hands meeting around the object. They look at each other."
+  contact: [0.0, 0.30]
+  contact_radius: 0.14
+  fix: "Correct only the hand-over between the two people: the person on the left holds a small object out at chest height and the person on the right reaches to take it, their hands meeting around the object. Each person has exactly two hands; every arm is clearly attached to its owner. Keep both faces, hair, clothes, colors, poses and the background exactly unchanged."
+walking_together:
+  gap: 0.32
+  tags_a: "walking, looking ahead"
+  tags_b: "walking, looking ahead"
+  hint_a: "The person walks toward the viewer on the left side, looking ahead."
+  hint_b: "The person walks side by side with the person already in image 1, at the same pace, toward the viewer, looking ahead."
