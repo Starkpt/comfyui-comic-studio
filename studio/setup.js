@@ -17,9 +17,10 @@
       <span class="note">${gb(d.got / 1e9)}${d.total ? " / " + gb(d.total / 1e9) : ""}</span>`;
     else if (m.url) act = `<button class="mini" data-dl="${m.id}">Download</button>${d && d.state === "error" ? `<span class="su-err" title="${esc(d.msg)}">failed: ${esc(d.msg).slice(0, 60)}</span>` : ""}`;
     else if (m.page) act = `<a href="${esc(m.page)}" target="_blank" rel="noopener">Get it (opens the browser)</a>`;
-    else act = `<span class="su-err">missing: put it in models/${esc(m.folder)}</span>`;
+    else if (m.note) act = `<span class="su-err">${esc(m.note)}</span>`;
+    else act = `<span class="su-err">missing: put it in ${esc(m.where)}</span>`;
     return `<tr class="${m.present ? "" : "miss"}"><td><b>${esc(m.file)}</b><div class="note">${esc(m.for)}</div></td>
-      <td class="note">models/${esc(m.folder)}</td><td class="note">${gb(m.gb)}</td><td class="note">${NEED[m.need] || m.need}</td><td>${act}</td></tr>`;
+      <td class="note">${esc(m.where)}</td><td class="note">${gb(m.gb)}</td><td class="note">${NEED[m.need] || m.need}</td><td>${act}</td></tr>`;
   }
 
   function render(ov, s) {
@@ -35,8 +36,9 @@
           <div class="note">Install it with ComfyUI Manager (search "${esc(p.name)}") or <a href="${esc(p.url)}" target="_blank" rel="noopener">from GitHub</a>, then restart ComfyUI.</div>` : `<span class="su-ok">&#x2713; installed</span>`}</td></tr>`; }).join("")}</table>
       <h4>Models <span class="note">(in ${esc(s.models_dir)})</span>${dlAll.length ? ` <button class="mini primary" id="suAll">Download all missing required (${gb(dlAll.reduce((a, m) => a + (m.gb || 0), 0))})</button>` : ""}</h4>
       <table class="su-tab">${s.models.map(rowHtml).join("")}</table>
-      <p class="note">Downloaded by the ControlNet pack itself the first time they are used: ${s.auto_models.map(esc).join(", ")}.
-        Your data: ${esc(s.bank)}. Downloads keep running if you close this window.</p>`;
+      <p class="note">Each model goes into the folder shown next to it (the "ControlNet Aux ckpts" ones are the ControlNet
+        pack's own models; it would also fetch them by itself the first time they are used). Your data: ${esc(s.bank)}.
+        Downloads keep running if you close this window.</p>`;
     ov.querySelectorAll("[data-dl]").forEach((b) => b.onclick = () => start([s.models.find((m) => m.id === b.dataset.dl)], ov));
     const all = ov.querySelector("#suAll"); if (all) all.onclick = () => start(dlAll, ov);
     const running = s.models.some((m) => m.download && m.download.state === "running");
@@ -46,7 +48,7 @@
   async function start(list, ov) {
     const total = list.reduce((a, m) => a + (m.gb || 0), 0);
     const src = [...new Set(list.map((m) => { try { return new URL(m.url).hostname; } catch (e) { return "?"; } }))].join(", ");
-    if (!confirm(`Download ${list.length} model${list.length > 1 ? "s" : ""} (${gb(total)}) from ${src} into ComfyUI's models folder?\n\n${list.map((m) => "- " + m.file).join("\n")}`)) return;
+    if (!confirm(`Download ${list.length} model${list.length > 1 ? "s" : ""} (${gb(total)}) from ${src}?\n\n${list.map((m) => "- " + m.file + "  ->  " + m.where).join("\n")}`)) return;
     for (const m of list) await fetch("/comic/api/setup/download", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: m.id }) });
     refresh(ov);
   }

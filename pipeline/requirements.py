@@ -31,6 +31,8 @@ HF = "https://huggingface.co/"
 # folder: under ComfyUI/models/ (key = the folder_paths name when it differs). file: the name the app uses.
 # url: direct download (None = manual: page opens in the browser, e.g. Civitai needs a login).
 # need: "required" | "training" | "optional". "project" = the file name comes from bank/project.yaml.
+# root "aux": the folder is under the ControlNet Aux pack's model folder (its ckpts/, where the pack looks first)
+# instead of ComfyUI/models/. files: a model made of several files; "file" is then its folder, present when all are.
 MODELS = [
     {"id": "checkpoint", "folder": "checkpoints", "file": "Diving-Illustrious Anime_v13+VAE.safetensors", "gb": 6.6,
      "project": "generation.checkpoint", "need": "required", "url": None,
@@ -68,7 +70,19 @@ MODELS = [
      "url": HF + "Bingsu/adetailer/resolve/main/hand_yolov8s.pt", "for": "hand detail pass"},
     {"id": "yolo_person", "folder": "ultralytics/segm", "file": "person_yolov8m-seg.pt", "gb": 0.05, "need": "required",
      "url": HF + "Bingsu/adetailer/resolve/main/person_yolov8m-seg.pt", "for": "person masks (compose, effect lines, crowds)"},
+    # the ControlNet Aux pack downloads these itself on first use; listed so they can be fetched up front
+    {"id": "aux_dwpose", "root": "aux", "folder": "hr16/DWPose-TorchScript-BatchSize5", "file": "dw-ll_ucoco_384_bs5.torchscript.pt",
+     "gb": 0.14, "need": "required", "url": HF + "hr16/DWPose-TorchScript-BatchSize5/resolve/main/dw-ll_ucoco_384_bs5.torchscript.pt",
+     "for": "pose from picture, pose library (DWPose)"},
+    {"id": "aux_yolox", "root": "aux", "folder": "yzd-v/DWPose", "file": "yolox_l.onnx", "gb": 0.22, "need": "required",
+     "url": HF + "yzd-v/DWPose/resolve/main/yolox_l.onnx", "for": "pose from picture (person finder for DWPose)"},
+    {"id": "aux_depth", "root": "aux", "folder": "depth-anything/Depth-Anything-V2-Small", "file": "depth_anything_v2_vits.pth",
+     "gb": 0.1, "need": "required", "url": HF + "depth-anything/Depth-Anything-V2-Small/resolve/main/depth_anything_v2_vits.pth",
+     "for": "depth maps (floor, walls, new camera angles)"},
+    {"id": "oneformer", "folder": "oneformer", "file": "oneformer_ade20k_swin_large", "gb": 0.88, "need": "optional",
+     "url": HF + "shi-labs/oneformer_ade20k_swin_large/resolve/main/pytorch_model.bin",
+     "files": [{"file": f, "url": HF + "shi-labs/oneformer_ade20k_swin_large/resolve/main/" + f} for f in
+               ["config.json", "preprocessor_config.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json",
+                "merges.txt", "pytorch_model.bin"]],
+     "for": "object recognition in locations (furniture, doors, windows: hiding people behind objects)"},
 ]
-# downloaded by comfyui_controlnet_aux itself on first use: DWPose (dw-ll_ucoco_384_bs5.torchscript.pt + yolox_l.onnx),
-# Depth Anything v2 small (depth_anything_v2_vits.pth)
-AUTO_MODELS = ["DWPose (pose from picture)", "Depth Anything v2 small (depth maps)"]

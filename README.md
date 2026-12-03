@@ -21,6 +21,9 @@ Free and open source (GPL-3.0). Early release.
   hide, lock and reorder them.
 - **Real scale and depth.** Each location has a detected floor and horizon. Drag a character along the floor and it
   resizes with distance, and nearer characters are drawn in front automatically.
+- **Walls and objects.** Walls are found in the depth map, so characters snap to stand against them. Furniture, doors
+  and other objects are recognised and placed in depth, so a character behind a desk is hidden by it, while you drag and
+  in the finished panel.
 - **Make Panel** composes everything, blends the edges, adds contact shadows, upscales 2× and re-details faces and
   hands with each character's own LoRA, so background characters get the same detail as the foreground.
 - **Compose with Qwen** (optional) makes people interact naturally, e.g. "they face each other and shake hands".
@@ -89,7 +92,9 @@ downloads the models into the right folders. The checkpoint comes from Civitai, 
 3. Restart ComfyUI, open `/comic` and run the Setup check.
 
 Your data (characters, locations, poses, projects) lives in `ComfyUI/user/comic_bank/` and starts with starter
-content: the pose library, option lists and one location. Renders go to `ComfyUI/output/comic_studio/`.
+content: the pose library, option lists, an office location (walls and objects already found), two original characters
+(Iris and Dorian) and a ready **Starter: Office** project with both rendered, so you can try Panel mode and Make Panel
+right away. They come without their LoRAs, so new renders of them vary more in the face than a trained character. Renders go to `ComfyUI/output/comic_studio/`.
 
 ## Limitations
 
@@ -102,6 +107,8 @@ content: the pose library, option lists and one location. Renders go to `ComfyUI
 - **Camera:** new angles work for moderate moves only (no reverse shots), and everything outside the original picture
   is invented. High and low cameras are approximations.
 - **Scene model:** one flat floor. No stairs, slopes or multiple levels.
+- **Objects** are recognised from shape and colour (150 everyday kinds); drawn styles can confuse it, and thin parts
+  (chair legs, leaves) can hide a little too much or too little. Object recognition is optional (0.9 GB model).
 - **Crowds** use generic looks (no LoRAs) and a light face pass. Creatures get no face pass.
 - **Pair poses** are a fixed list; other contact between characters needs Compose.
 - **Poses:** people only (no animal poses). The skeleton editor is 2D and body-only (no fingers).
@@ -117,8 +124,7 @@ The [user manual](docs/USER_MANUAL.md) lists the limits of every feature.
   depth parallax and MP4 export. Later, AI in-betweens between two panels and pose-driven character animation.
 - **Light sources:** place a lamp, window, sun, candle or neon light by point and direction, and get matching light
   and shadows.
-- **Walls and objects recognition**, like the floor finder: snap characters against walls, hide them behind furniture
-  automatically, sit and stand spots.
+- **Sit and stand spots** on recognised furniture (sit on that chair, lean on that desk).
 - **Layer groups**, and **crowds as groups** so you can pick one person in a crowd and edit them.
 - **Version management:** delete or pin character render versions.
 - **Model presets:** tested profiles for other checkpoints, LoRAs and ControlNets.

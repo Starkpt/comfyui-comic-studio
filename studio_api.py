@@ -244,15 +244,13 @@ def _reframe_pose(src, dst, frame):
     out.save(dst)
 
 
-def _reproject_job(lid, d):
-    """Blocking part of the camera-angle preview (numpy): depth -> metres -> new camera -> files in output/."""
-    import time as _t, cv2, folder_paths
+def _depth_inputs(lid, view, lighting):
+    """Everything the depth-based tools need for a view: plate pixels, smoothed relative depth, the depth-plane floor
+    and the camera (fov, horizon row, height). Raises ValueError with a user-facing reason."""
+    import cv2
     F = _floor()
-    import importlib
-    import reproject as RP
-    RP = importlib.reload(RP)                          # edits to nodes/ComfyUI-ComicBank/pipeline/reproject.py apply without a restart
     b = _n._bank()
-    a = b.assemble_location(lid, d.get("view"), d.get("lighting"))
+    a = b.assemble_location(lid, view, lighting)
     if not a["plate"]:
         raise ValueError("this view has no plate")
     ldir = os.path.join(_n.BANK_ROOT, "locations", lid)
@@ -273,6 +271,45 @@ def _reproject_job(lid, d):
     fm = F._plane_floor(disp, m["horizon_y"])
     if fm is None:
         raise ValueError("no floor found in the depth map")
+    import zlib                                                 # depth file by content (git does not keep file times,
+    with open(dp, "rb") as f:                                   # so shipped walls/objects caches still match)
+        crc = zlib.crc32(f.read())
+    sig = f"{crc:08x}|{m['horizon_y']:.1f}|{hc:.3f}|{fov:.1f}|{W}x{H}"
+    return {"a": a, "img": img, "disp": disp, "fm": fm, "W": W, "H": H, "fov": fov, "hy": m["horizon_y"], "hc": hc,
+            "ldir": ldir, "sig": sig}
+
+
+def _walls_job(lid, view, lighting, redo=False):
+    """Walls of a view (cached in floor.json with the inputs they were found with)."""
+    import importlib
+    import walls as WL
+    WL = importlib.reload(WL)
+    a = _n._bank().assemble_location(lid, view, lighting)
+    ldir = os.path.join(_n.BANK_ROOT, "locations", lid)
+    try:
+        D = _depth_inputs(lid, view, lighting)
+    except ValueError as e:
+        return {"view": a["view"], "walls": [], "reason": str(e)}
+    if redo:
+        WL.forget(ldir, D["a"]["view"])
+    ws = WL.cached(ldir, D["a"]["view"], D["sig"])
+    if ws is None:
+        ws = WL.detect(D["disp"], D["fm"], D["W"], D["H"], D["fov"], D["hy"], D["hc"])
+        WL.store(ldir, D["a"]["view"], D["sig"], ws)
+    hid = WL.hidden(ldir, D["a"]["view"])
+    for w in ws:
+        w["hidden"] = w["id"] in hid
+    return {"view": D["a"]["view"], "walls": ws, "size": [D["W"], D["H"]]}
+
+
+def _reproject_job(lid, d):
+    """Blocking part of the camera-angle preview (numpy): depth -> metres -> new camera -> files in output/."""
+    import time as _t, cv2, folder_paths
+    import importlib
+    import reproject as RP
+    RP = importlib.reload(RP)                          # edits to nodes/ComfyUI-ComicBank/pipeline/reproject.py apply without a restart
+    D = _depth_inputs(lid, d.get("view"), d.get("lighting"))
+    a, img, disp, fm, W, H, fov, hc, m = D["a"], D["img"], D["disp"], D["fm"], D["W"], D["H"], D["fov"], D["hc"], {"horizon_y": D["hy"]}
     Z, cal = RP.metric_depth(disp, fm, W, H, fov, m["horizon_y"], hc)
     g = lambda k: float(d.get(k) or 0)
     out, hole, zb, hy2, hc2, band = RP.reproject(img, Z, fov, m["horizon_y"], hc, yaw=g("yaw"), dpitch=g("pitch"), fwd=g("fwd"),
@@ -306,6 +343,104 @@ async def studio_location_reproject(request):
         return web.json_response(r)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=400)
+
+
+@R.get("/comic/api/location/{lid}/walls")
+async def studio_location_walls(request):
+    """?view=&lighting=&redo=1: the view's walls from its depth map (cached): [{id, side, poly, base, stand, plane,
+    height_m, coverage, hidden}] in plate fractions, or walls [] + reason."""
+    import asyncio
+    lid, q = request.match_info["lid"], request.query
+    try:
+        r = await asyncio.get_running_loop().run_in_executor(None, _walls_job, lid, q.get("view"), q.get("lighting"),
+                                                             q.get("redo") == "1")
+        return web.json_response(r)
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
+@R.put("/comic/api/location/{lid}/walls")
+async def studio_location_walls_hide(request):
+    """{view, hidden: [wall ids]}: walls the user switched off (wrongly detected)."""
+    import walls as WL
+    lid = request.match_info["lid"]
+    d = await request.json()
+    WL.set_hidden(os.path.join(_n.BANK_ROOT, "locations", lid), d["view"], d.get("hidden") or [])
+    return web.json_response({"ok": True})
+
+
+def _objects_job(lid, view, lighting, redo=False, find=True):
+    """Objects of a view (OneFormer + depth; cached in floor.json + objects/<view>.png). find=False: cache only."""
+    import importlib
+    import objects as OB
+    OB = importlib.reload(OB)
+    a = _n._bank().assemble_location(lid, view, lighting)
+    ldir = os.path.join(_n.BANK_ROOT, "locations", lid)
+    try:
+        D = _depth_inputs(lid, view, lighting)
+    except ValueError as e:
+        return {"view": a["view"], "objects": [], "reason": str(e)}
+    v = D["a"]["view"]
+    sig = D["sig"]
+    if redo:
+        OB.forget(ldir, v)
+    e = OB.cached(ldir, v, sig)
+    if e is None and find:
+        if not OB.model_dir():
+            return {"view": v, "objects": [], "reason": "needs the object model (OneFormer): Documentation > Setup check"}
+        from server import PromptServer
+        if PromptServer.instance.prompt_queue.get_tasks_remaining():
+            return {"view": v, "objects": [], "busy": True, "reason": "a render is running: try again when it is done"}
+        import comfy.model_management as mm
+        mm.unload_all_models()
+        mm.soft_empty_cache()
+        objs, rgba, fz = OB.detect(D["img"], D["disp"], D["fm"], D["W"], D["H"], D["fov"], D["hy"], D["hc"])
+        OB.store(ldir, v, sig, objs, rgba, fz)
+        e = OB.cached(ldir, v, sig)
+    if e is None:
+        return {"view": v, "objects": [], "reason": "not looked for yet"}
+    hid = set(OB.hidden(ldir, v))
+    objs = [dict(o, hidden=o["id"] in hid) for o in e["objects"]]
+    return {"view": v, "objects": objs, "floor_z": e["floor_z"], "margin_cm": int(OB.MARGIN_M * 100),
+            "map_url": f"/comic/api/location/{lid}/objects_map?view={v}&t={int(os.path.getmtime(OB.map_path(ldir, v)))}",
+            "size": [D["W"], D["H"]]}
+
+
+@R.get("/comic/api/location/{lid}/objects")
+async def studio_location_objects(request):
+    """?view=&lighting=&redo=1&find=0: the view's objects (OneFormer ADE20K labels + depth): [{id, n, label, box, poly,
+    base, dist_m, area, hidden}] in plate fractions, floor_z (cm per row), map_url (per-pixel distance + object number)."""
+    import asyncio
+    lid, q = request.match_info["lid"], request.query
+    try:
+        r = await asyncio.get_running_loop().run_in_executor(None, _objects_job, lid, q.get("view"), q.get("lighting"),
+                                                             q.get("redo") == "1", q.get("find") != "0")
+        return web.json_response(r)
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
+@R.get("/comic/api/location/{lid}/objects_map")
+async def studio_location_objects_map(request):
+    import objects as OB
+    lid = request.match_info["lid"]
+    view = os.path.basename(request.query.get("view", ""))
+    if "/" in lid or "\\" in lid or ".." in lid:
+        return web.Response(status=400)
+    p = OB.map_path(os.path.join(_n.BANK_ROOT, "locations", lid), view)
+    if not os.path.exists(p):
+        return web.Response(status=404)
+    return web.FileResponse(p, headers={"Cache-Control": "no-store"})
+
+
+@R.put("/comic/api/location/{lid}/objects")
+async def studio_location_objects_hide(request):
+    """{view, hidden: [object ids]}: objects the user switched off (they no longer hide anyone)."""
+    import objects as OB
+    lid = request.match_info["lid"]
+    d = await request.json()
+    OB.set_hidden(os.path.join(_n.BANK_ROOT, "locations", lid), d["view"], d.get("hidden") or [])
+    return web.json_response({"ok": True})
 
 
 @R.post("/comic/api/location/{lid}/view_lighting")

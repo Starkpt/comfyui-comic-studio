@@ -50,8 +50,23 @@ def _defringe(rgba, band=2):
     return out
 
 
+def _occlude(rgba, spec, W, H):
+    """Hide the parts of a placed layer that are behind the location's objects (spec["occ"], pipeline/objects.py)."""
+    occ = spec.get("occ")
+    if not occ or not os.path.exists(str(occ.get("map", ""))):
+        return rgba
+    import sys
+    pipe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline")
+    if pipe not in sys.path:
+        sys.path.insert(0, pipe)
+    import objects
+    rgba[..., 3] *= 1.0 - objects.cover_mask(occ, W, H)
+    return rgba
+
+
 def place_layers(W, H, layers):
-    """Returns per-layer placed RGBA canvases (W x H) and feet info, in the given (back-to-front) order."""
+    """Returns per-layer placed RGBA canvases (W x H) and feet info, in the given (back-to-front) order. A layer with
+    "occ" is cut where the location's objects stand in front of it."""
     out = []
     for spec in layers:
         if spec.get("full"):                                    # plate-aligned layer (crowd): no scaling or moving
@@ -59,6 +74,7 @@ def place_layers(W, H, layers):
             if rgba.shape[:2] != (H, W):
                 rgba = np.array(Image.fromarray((rgba * 255).astype(np.uint8), "RGBA").resize((W, H), Image.LANCZOS)).astype(np.float32) / 255.0
             figs = spec.get("figures") or []
+            rgba = _occlude(rgba, spec, W, H)
             out.append({"rgba": rgba, "x": W / 2, "y": H, "h": 0, "foot_w": 0, "w": 0,
                         "shadows": [{"x": f["x"], "y": f["y"], "h": f["body_px"], "foot_w": f["w"] * 0.55, "w": f["w"]} for f in figs]})
             continue
@@ -87,7 +103,7 @@ def place_layers(W, H, layers):
             left -= pad
         canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         canvas.paste(im, (left, top))
-        out.append({"rgba": np.array(canvas).astype(np.float32) / 255.0, "x": float(spec["x"]), "y": float(spec["y"]),
+        out.append({"rgba": _occlude(np.array(canvas).astype(np.float32) / 255.0, spec, W, H), "x": float(spec["x"]), "y": float(spec["y"]),
                     "h": float(spec["h"]), "foot_w": foot_w * k, "w": (x1 - x0 + 1) * k})
     return out
 

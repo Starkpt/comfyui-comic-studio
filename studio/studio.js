@@ -543,7 +543,8 @@
     status("loading location...");
     S.scale = await api(`/comic/api/location/${id}?${q}`);
     S.loc = { id, view: $("view").value, lighting: $("lighting").value };
-    setTimeout(() => ensureDepth(false), 300);
+    S.walls = null; S.objects = null; S.objPick = null;
+    setTimeout(async () => { await ensureDepth(false); if ($("showWalls").checked) loadWalls(); loadObjects(false, $("showObjects").checked); }, 300);
     S.layers = S.layers.filter((l) => l.type !== "plate");
     S.layers.unshift({ id: uid++, type: "plate", name: `Plate: ${L.name}`, visible: true, locked: true });
     S.plate = null;
@@ -1172,7 +1173,25 @@
         ${ed ? `<p class="note">Drag the points. Double-click an edge to add a point; right-click a point to remove it. Keep
           the outline on the floor's edge where it meets the walls (baseboards).</p>` : `<p class="note">Crowds only place people
           whose feet and footprint are on the floor, with some space from the walls. Characters dragged off the floor get a
-          warning.</p>`}`;
+          warning.</p>`}
+        <h3 style="margin-top:12px">Walls</h3>
+        <div class="kv">${!S.walls || S.walls.key !== wallKey() ? "not looked for yet" : S.walls.busy ? "finding..."
+          : S.walls.reason ? esc(S.walls.reason) : `${S.walls.list.length} found in the depth map`}</div>
+        ${S.walls && S.walls.key === wallKey() && !S.walls.busy ? S.walls.list.map((w) => `<label class="chk"><input type="checkbox" data-wall="${w.id}" ${w.hidden ? "" : "checked"}>
+          ${esc(w.side)} wall <span class="note">(${w.height_m} m high)</span></label>`).join("<br>") : ""}
+        <div class="btns"><button id="wlFind" ${S.walls && S.walls.busy ? "disabled" : ""}>${S.walls && S.walls.key === wallKey() && !S.walls.busy ? "Find again" : "Find walls"}</button></div>
+        <p class="note">Found in the depth map, like the floor. With Walls on (location bar), a character dragged near a wall
+          stands against it (hold Alt to drag freely). Untick a wall that was found by mistake.</p>
+        <h3 style="margin-top:12px">Objects</h3>
+        <div class="kv">${!S.objects || S.objects.key !== wallKey() ? "not looked for yet" : S.objects.busy ? "finding..."
+          : S.objects.reason ? esc(S.objects.reason) : `${S.objects.list.length} found; people behind them are hidden by them`}</div>
+        ${objOn() && S.objects.list.length ? `<div class="oblist" style="max-height:190px;overflow:auto">${S.objects.list.map((o) =>
+          `<label class="chk" ${o.id === S.objPick ? 'style="font-weight:600"' : ""}><input type="checkbox" data-obj="${o.id}" ${o.hidden ? "" : "checked"}>
+          ${esc(o.label)} <span class="note">(${o.dist_m} m)</span></label>`).join("<br>")}</div>` : ""}
+        <div class="btns"><button id="obFind" ${S.objects && S.objects.busy ? "disabled" : ""}>${objOn() ? "Find again" : "Find objects"}</button></div>
+        <p class="note">Found in the picture (furniture, doors, plants...) and placed in depth. A character standing behind an
+          object is hidden by it, on the canvas and in Make Panel. With Objects on, click one on the canvas to pick it.
+          Untick an object so it hides nobody.</p>`;
       $("flEdit").onclick = () => {
         if (ed) { S.floorEdit = null; saveFloor(); }
         else { S.floorEdit = { pts: (F || [[S.scale.width * 0.1, S.scale.height * 0.98], [S.scale.width * 0.9, S.scale.height * 0.98],
@@ -1190,6 +1209,11 @@
       $("fcAdd").onclick = () => { S.focalAdd = !S.focalAdd; $("showSpots").checked = true; renderProps(); draw(); };
       if ($("fcClear")) $("fcClear").onclick = () => { S.scale.focal = []; saveFocal(); };
       $("flAuto").onclick = () => saveFloor(true);
+      $("wlFind").onclick = () => { $("showWalls").checked = true; loadWalls(!!(S.walls && S.walls.key === wallKey())); };
+      document.querySelectorAll("[data-wall]").forEach((c) => c.onchange = () => hideWall(c.dataset.wall, !c.checked));
+      $("obFind").onclick = () => { $("showObjects").checked = true; loadObjects(objOn(), true); };
+      document.querySelectorAll("[data-obj]").forEach((c) => c.onchange = () => hideObject(c.dataset.obj, !c.checked));
+      const pk = document.querySelector(`[data-obj="${S.objPick}"]`); if (pk) pk.scrollIntoView({ block: "nearest" });
       document.querySelectorAll("[data-shot]").forEach((b) => b.onclick = () => setFraming(b.dataset.shot, $("crAspect").value));
       $("crAspect").onchange = (e) => setFraming(cr ? cr.shot : "wide", e.target.value, !!cr);
       if ($("crEdit")) $("crEdit").onclick = () => { S.cropEdit = !S.cropEdit; renderProps(); draw(); };
@@ -1234,6 +1258,10 @@
       <div class="row"><span>Pose</span><span><select id="pPose">${poses}</select> <button id="pPoseGal" title="All poses as pictures: groups, favourites, search">Gallery...</button> <button id="pPoseImg" title="Take the pose from any picture (photo, manga page, screenshot)">From picture...</button></span></div>
       <div class="row"><span>Face toward</span><select id="pFace">${["none", "left", "right"].map((v) =>
         `<option ${v === l.face ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      ${wallList().length ? `<div class="row"><span>Against wall</span><select id="pWall"><option value="">-</option>${wallList().map((w) =>
+        `<option value="${w.id}" ${l.wall === w.id ? "selected" : ""}>${esc(w.side)} wall</option>`).join("")}</select></div>` : ""}
+      ${objOn() ? `<div class="row"><span>Behind objects</span><label class="chk"><input type="checkbox" id="pOcc" ${l.occlude === false ? "" : "checked"}>
+        hidden by nearer objects</label></div>` : ""}
       <div class="row"><span>Feet x, y</span><span><input type="number" id="pX" value="${Math.round(l.x)}">
         <input type="number" id="pY" value="${Math.round(l.y)}"></span></div>
       <div class="row"><span>Auto scale</span><label class="chk"><input type="checkbox" id="pAuto" ${l.autoScale ? "checked" : ""}>
@@ -1244,8 +1272,7 @@
       : `<div class="row"><span>Size by hand</span><span><input type="number" id="pPx" min="8" value="${Math.round(l.h)}"> px</span></div>
         <div class="btns"><button id="pFitCam" title="Work out the camera height from this character's size, then size everyone from it">Fit camera to this size</button></div>
         <p class="note">Sized by hand. <b>Fit camera</b> makes this the scale for the whole view (all auto-scaled characters and crowds follow).</p>`}
-      ${(l.history || []).length > 1 ? `<div class="row"><span>Version</span><select id="pVer">${l.history.map((h, i) =>
-        `<option value="${i}" ${h.imgUrl === l.imgUrl ? "selected" : ""}>v${i + 1}: ${h.spec.edit ? "edit: " + esc(h.spec.edit.slice(0, 40)) : `seed ${h.spec.seed}, ${h.spec.pose}`}</option>`).join("")}</select></div>` : ""}
+      ${versionUi(l, (h) => h.spec.edit ? "edit: " + esc(h.spec.edit.slice(0, 40)) : `seed ${h.spec.seed}, ${h.spec.pose}`)}
       <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
         <button id="pDice" title="New seed">&#x1F3B2;</button></span></div>
       <div class="row"><span>Extra tags</span><input id="pTags" value="${(l.tags || "").replace(/"/g, "&quot;")}" placeholder="e.g. smile, holding phone"></div>
@@ -1262,6 +1289,12 @@
     $("pPoseImg").onclick = () => poseFromPicture(l);
     $("pPoseGal").onclick = () => poseGallery(l);
     $("pFace").onchange = upd((t) => (l.face = t.value));
+    if ($("pWall")) $("pWall").onchange = upd((t) => {
+      const sn = t.value ? wallSnap(l.x, l.y, t.value) : null;
+      if (sn) { l.x = sn.q[0]; l.y = sn.q[1]; }
+      l.wall = sn ? sn.w.id : null;
+    });
+    if ($("pOcc")) $("pOcc").onchange = upd((t) => (l.occlude = t.checked));
     $("pX").onchange = upd((t) => (l.x = +t.value));
     $("pY").onchange = upd((t) => (l.y = +t.value));
     $("pAuto").onchange = upd((t) => { if (!t.checked) l.h = charBox(l).h; l.autoScale = t.checked; });
@@ -1274,13 +1307,12 @@
     $("pCol").onchange = upd((t) => (l.colors = t.value));
     $("pItems").onchange = upd((t) => (l.items = t.value));
     $("pRender").onclick = () => renderLayer(l);
-    if ($("pVer")) $("pVer").onchange = async (e) => {
-      const h = l.history[+e.target.value];
+    wireVersionUi(l, async (h) => {
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; Object.assign(l, { outfit: h.spec.outfit, colors: h.spec.colors, pose: h.spec.pose,
         face: h.spec.face, seed: h.spec.seed, tags: h.spec.tags });
       renderProps(); renderLayers(); draw(); save();
-    };
+    });
     $("pDel").onclick = () => deleteSel();
   }
 
@@ -1401,6 +1433,139 @@
   async function saveFocal() {
     await fetch(`/comic/api/location/${S.loc.id}/focal`, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ view: S.loc.view, lighting: S.loc.lighting, points: S.scale.focal || [] }) });
+    renderProps(); draw();
+  }
+  // ---------- walls (found in the depth map, like the floor): overlay, "stand against the wall" snapping
+  const wallKey = () => (S.loc ? S.loc.id + "/" + S.loc.view : "");
+  const wallList = () => (S.walls && !S.walls.busy && S.walls.key === wallKey() ? S.walls.list.filter((w) => !w.hidden && w.stand) : []);
+  async function loadWalls(redo) {
+    if (!S.loc) return;
+    const key = wallKey();
+    S.walls = { key, list: [], busy: true }; renderProps();
+    if (!S.scale.has_depth) await ensureDepth(true);
+    if (wallKey() !== key) return;
+    status("Finding the walls (depth map)...");
+    try {
+      const q = new URLSearchParams({ view: S.loc.view, lighting: S.loc.lighting });
+      if (redo) q.set("redo", "1");
+      const r = await fetch(`/comic/api/location/${S.loc.id}/walls?${q}`).then((x) => x.json());
+      if (r.error) throw new Error(r.error);
+      if (wallKey() !== key) return;
+      const W = S.scale.width, H = S.scale.height, px = (p) => p && p.map(([x, y]) => [x * W, y * H]);
+      S.walls = { key, reason: r.reason || "", list: r.walls.map((w) => ({ ...w, poly: px(w.poly), base: px(w.base), stand: px(w.stand) })) };
+      status(r.reason ? "Walls: " + r.reason : `${S.walls.list.length} wall${S.walls.list.length === 1 ? "" : "s"} found.`);
+    } catch (e) { S.walls = { key, list: [], reason: e.message }; status("Walls failed: " + e.message); }
+    renderProps(); draw();
+  }
+  function nearestOnSeg(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+    const t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)) : 0;
+    return [a[0] + t * dx, a[1] + t * dy];
+  }
+  function wallSnap(x, y, any) {                 // feet near a wall's stand line (14 screen px) -> on it
+    let best = null, bd = any ? Infinity : 14 / S.view.z;
+    for (const w of wallList()) {
+      if (any && any !== w.id) continue;
+      const q = nearestOnSeg([x, y], w.stand[0], w.stand[1]), d = Math.hypot(q[0] - x, q[1] - y);
+      if (d < bd) { bd = d; best = { w, q }; }
+    }
+    return best;
+  }
+  async function hideWall(id, off) {
+    const w = (S.walls.list || []).find((x) => x.id === id); if (!w) return;
+    w.hidden = off;
+    await fetch(`/comic/api/location/${S.loc.id}/walls`, { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: S.loc.view, hidden: S.walls.list.filter((x) => x.hidden).map((x) => x.id) }) });
+    renderProps(); draw();
+  }
+  // ---------- objects (OneFormer labels + depth map): overlay, click to pick, people hidden behind nearer objects.
+  // The map has per pixel R,G = distance (cm), B = object number, A = object; fz = the floor's distance per row.
+  const objOn = () => !!(S.objects && !S.objects.busy && S.objects.key === wallKey() && S.objects.px);
+  async function loadObjects(redo, find) {
+    if (!S.loc) return;
+    const key = wallKey();
+    if (find) {
+      S.objects = { key, list: [], busy: true }; renderProps();
+      if (!S.scale.has_depth) await ensureDepth(true);
+      if (wallKey() !== key) return;
+      status("Finding the objects...");
+    }
+    try {
+      const q = new URLSearchParams({ view: S.loc.view, lighting: S.loc.lighting });
+      if (redo) q.set("redo", "1");
+      if (!find) q.set("find", "0");
+      const r = await fetch(`/comic/api/location/${S.loc.id}/objects?${q}`).then((x) => x.json());
+      if (r.error) throw new Error(r.error);
+      if (wallKey() !== key) return;
+      const W = S.scale.width, H = S.scale.height;
+      const o = { key, reason: r.reason || "", list: r.objects.map((x) => ({ ...x, poly: x.poly.map(([a, b]) => [a * W, b * H]) })),
+        fz: r.floor_z, margin: r.margin_cm || 30, occ: new Map() };
+      if (r.map_url) {
+        const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i);
+          i.onerror = () => rej(new Error("the object map did not load")); i.src = r.map_url; });
+        const c = document.createElement("canvas"); c.width = W; c.height = H;
+        const g = c.getContext("2d", { willReadFrequently: true }); g.imageSmoothingEnabled = false; g.drawImage(img, 0, 0, W, H);
+        o.px = g.getImageData(0, 0, W, H).data;
+      }
+      if (wallKey() !== key) return;
+      S.objects = o;
+      if (find) status(r.reason ? "Objects: " + r.reason : `${o.list.length} object${o.list.length === 1 ? "" : "s"} found.`);
+    } catch (e) { S.objects = { key, list: [], reason: e.message }; if (find) status("Objects failed: " + e.message); }
+    renderProps(); draw();
+  }
+  function objLimit(y) {                       // distance (cm) an object must be nearer than to cover feet at row y
+    const o = S.objects, z = o.fz[Math.max(0, Math.min(o.fz.length - 1, Math.round(y)))];
+    return z == null ? null : z - o.margin;
+  }
+  function objAt(x, y) {
+    if (!objOn()) return null;
+    const W = S.scale.width, i = (Math.round(y) * W + Math.round(x)) * 4, P = S.objects.px;
+    if (x < 0 || y < 0 || x >= W || y >= S.scale.height || !P[i + 3]) return null;
+    return S.objects.list.find((o) => o.n === P[i + 2]) || null;
+  }
+  function occluder(zl) {                      // the plate's pixels of the switched-on objects nearer than zl (10 cm steps)
+    const o = S.objects, b = Math.floor(zl / 10) * 10, hs = new Set(o.list.filter((x) => x.hidden).map((x) => x.n));
+    const key = `${b}|${[...hs].join(",")}|${S.plate.src}`;
+    let c = o.occ.get(key);
+    if (c) return c;
+    const W = S.scale.width, H = S.scale.height;
+    if (o.plateSrc !== S.plate.src) {
+      const t = document.createElement("canvas"); t.width = W; t.height = H;
+      const g = t.getContext("2d", { willReadFrequently: true }); g.drawImage(S.plate, 0, 0, W, H);
+      o.platePx = g.getImageData(0, 0, W, H).data; o.plateSrc = S.plate.src;
+    }
+    c = document.createElement("canvas"); c.width = W; c.height = H;
+    const g = c.getContext("2d"), id = g.createImageData(W, H), d = id.data, m = o.px, p = o.platePx;
+    for (let i = 0; i < d.length; i += 4) {
+      if (m[i + 3] && m[i] * 256 + m[i + 1] < b && !hs.has(m[i + 2])) { d[i] = p[i]; d[i + 1] = p[i + 1]; d[i + 2] = p[i + 2]; d[i + 3] = 255; }
+    }
+    g.putImageData(id, 0, 0);
+    if (o.occ.size > 40) o.occ.clear();
+    o.occ.set(key, c);
+    return c;
+  }
+  function drawOccluders(l, rects) {           // after a figure: the objects in front of it, drawn again over it
+    if (l.occlude === false || !objOn() || !S.plate) return;
+    const [ox, oy] = toScreen(0, 0), z = S.view.z;
+    for (const r of rects) {
+      const zl = objLimit(r.feet);
+      if (zl == null) continue;
+      const [x, y] = toScreen(r.x, r.y);
+      ctx.save(); ctx.beginPath(); ctx.rect(x, y, r.w * z, r.h * z); ctx.clip();
+      ctx.drawImage(occluder(zl), ox, oy, S.scale.width * z, S.scale.height * z); ctx.restore();
+    }
+  }
+  function figRects(l) {
+    if (l.type === "crowd") return l.img && l.figures ? l.figures.map((f) => ({ x: f.x - f.w * 0.6, y: f.y - f.body_px * 1.1,
+      w: f.w * 1.2, h: f.body_px * 1.1 + 4, feet: f.y })) : [];
+    const b = charBox(l), pad = b.w * 0.25 + Math.abs(leanOf(l)) * b.h;
+    return [{ x: b.x - pad, y: b.y, w: b.w + 2 * pad, h: b.h + 4, feet: l.y }];
+  }
+  async function hideObject(id, off) {
+    const o = (S.objects.list || []).find((x) => x.id === id); if (!o) return;
+    o.hidden = off;
+    await fetch(`/comic/api/location/${S.loc.id}/objects`, { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: S.loc.view, hidden: S.objects.list.filter((x) => x.hidden).map((x) => x.id) }) });
     renderProps(); draw();
   }
   async function ensureDepth(force) {          // depth map of this view -> floor detection also finds floor around furniture
@@ -1542,8 +1707,8 @@
     for (const l of orderedLayers()) {
       if (!l.visible) continue;
       if (l.type === "plate" && S.plate) ctx.drawImage(S.plate, ox, oy, W, H);
-      if (l.type === "character") drawFigure(l, l.id === S.sel);
-      if (l.type === "crowd") drawCrowd(l, l.id === S.sel, ox, oy, W, H);
+      if (l.type === "character" || l.type === "pair") { drawFigure(l, l.id === S.sel); drawOccluders(l, figRects(l)); }
+      if (l.type === "crowd") { drawCrowd(l, l.id === S.sel, ox, oy, W, H); if (!(S.drag && S.drag.layer === l)) drawOccluders(l, figRects(l)); }
       if (l.type === "panel" && l.img) {
         const pr = panelRect(l), [px0, py0] = toScreen(pr.x, pr.y), pw = pr.w * S.view.z, ph = pr.h * S.view.z;
         ctx.drawImage(l.img, px0, py0, pw, ph);
@@ -1567,6 +1732,38 @@
       if (S.floorEdit) for (const [x, y] of FP) {
         const [sx, sy] = toScreen(x, y); ctx.fillStyle = "#fff"; ctx.strokeStyle = "#1a7a3a";
         ctx.beginPath(); ctx.rect(sx - 4, sy - 4, 8, 8); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if ($("showWalls").checked && S.walls && S.walls.key === wallKey()) {
+      ctx.save();
+      S.walls.list.forEach((w, i) => {
+        const col = w.hidden ? "150,150,150" : ["255,140,60", "90,170,255", "200,120,255", "255,210,70"][i % 4];
+        ctx.beginPath(); w.poly.forEach(([x, y], k) => { const [sx, sy] = toScreen(x, y); k ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath();
+        ctx.fillStyle = `rgba(${col},${w.hidden ? 0.05 : 0.16})`; ctx.fill();
+        ctx.strokeStyle = `rgba(${col},.85)`; ctx.lineWidth = 1.5; ctx.setLineDash(w.hidden ? [3, 4] : []); ctx.stroke();
+        if (!w.hidden && w.stand) {
+          const a = toScreen(...w.stand[0]), b = toScreen(...w.stand[1]);
+          ctx.setLineDash([7, 5]); ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+        }
+        const c = w.poly.reduce((s, p) => [s[0] + p[0] / w.poly.length, s[1] + p[1] / w.poly.length], [0, 0]), [lx, ly] = toScreen(c[0], c[1]);
+        ctx.setLineDash([]); ctx.font = "12px Segoe UI"; ctx.textAlign = "center"; ctx.fillStyle = `rgba(${col},1)`;
+        ctx.fillText(`${w.side} wall${w.hidden ? " (off)" : ""}`, lx, ly);
+      });
+      ctx.restore();
+    }
+    if ($("showObjects").checked && objOn()) {
+      ctx.save(); ctx.font = "11px Segoe UI"; ctx.textAlign = "center";
+      for (const o of S.objects.list) {
+        const pick = o.id === S.objPick, col = o.hidden ? "150,150,150" : pick ? "255,230,80" : "80,230,230";
+        ctx.beginPath(); o.poly.forEach(([x, y], k) => { const [sx, sy] = toScreen(x, y); k ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath();
+        ctx.fillStyle = `rgba(${col},${pick ? 0.25 : 0.08})`; ctx.fill();
+        ctx.strokeStyle = `rgba(${col},.9)`; ctx.lineWidth = pick ? 2.5 : 1.2; ctx.setLineDash(o.hidden ? [3, 4] : []); ctx.stroke();
+        const W0 = S.scale.width, H0 = S.scale.height, [lx, ly] = toScreen((o.box[0] + o.box[2]) / 2 * W0, (o.box[1] + o.box[3]) / 2 * H0);
+        ctx.setLineDash([]); ctx.fillStyle = "rgba(0,0,0,.55)";
+        const t = o.label + (o.hidden ? " (off)" : ""), tw = ctx.measureText(t).width + 8;
+        ctx.fillRect(lx - tw / 2, ly - 8, tw, 15); ctx.fillStyle = `rgb(${col})`; ctx.fillText(t, lx, ly + 3);
       }
       ctx.restore();
     }
@@ -1673,10 +1870,11 @@
         `<option value="${t.id}" ${t.id === l.pair ? "selected" : ""}>${t.id.replace(/_/g, " ")}${t.touch ? " (touch)" : ""}</option>`).join("")}</select></div>
       <div class="row"><span>Outfits</span><span class="kv">${l.a.outfit}${l.a.colors ? " (" + l.a.colors + ")" : ""}<br>
         ${l.b.outfit}${l.b.colors ? " (" + l.b.colors + ")" : ""}</span></div>
+      ${objOn() ? `<div class="row"><span>Behind objects</span><label class="chk"><input type="checkbox" id="pOcc" ${l.occlude === false ? "" : "checked"}>
+        hidden by nearer objects</label></div>` : ""}
       <div class="row"><span>Feet x, y</span><span><input type="number" id="pX" value="${Math.round(l.x)}">
         <input type="number" id="pY" value="${Math.round(l.y)}"></span></div>
-      ${(l.history || []).length > 1 ? `<div class="row"><span>Version</span><select id="pVer">${l.history.map((h, i) =>
-        `<option value="${i}" ${h.imgUrl === l.imgUrl ? "selected" : ""}>v${i + 1}: seed ${h.spec.seed}, ${h.spec.pair}</option>`).join("")}</select></div>` : ""}
+      ${versionUi(l, (h) => `seed ${h.spec.seed}, ${h.spec.pair}`)}
       <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
         <button id="pDice" title="New seed">&#x1F3B2;</button></span></div>
       <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render pair"}</button>
@@ -1686,6 +1884,7 @@
         A pair takes ~3 min to render.</p>`;
     const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
     $("prType").onchange = upd((t) => (l.pair = t.value));
+    if ($("pOcc")) $("pOcc").onchange = upd((t) => (l.occlude = t.checked));
     $("pX").onchange = upd((t) => (l.x = +t.value));
     $("pY").onchange = upd((t) => (l.y = +t.value));
     $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
@@ -1693,12 +1892,11 @@
     $("prSwap").onclick = upd(() => { [l.a, l.b] = [l.b, l.a]; l.name = `${l.a.name} + ${l.b.name}`; l.charId = l.a.charId; });
     $("prUn").onclick = () => unpair(l);
     $("pRender").onclick = () => renderLayer(l);
-    if ($("pVer")) $("pVer").onchange = async (e) => {
-      const h = l.history[+e.target.value];
+    wireVersionUi(l, async (h) => {
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; Object.assign(l, { pair: h.spec.pair, a: h.spec.a, b: h.spec.b, seed: h.spec.seed });
       renderProps(); renderLayers(); draw(); save();
-    };
+    });
   }
 
   // ---------- crowd (generic background people in a floor area) ----------
@@ -1758,8 +1956,7 @@
         `<option value="${t.id}" ${t.id === l.style ? "selected" : ""}>${t.name}</option>`).join("")}</select></div>
       <div class="row"><span>Facing</span><select id="cFace">${O.facing.map((v) => `<option ${v === l.facing ? "selected" : ""}>${v}</option>`).join("")}</select></div>
       <div class="row"><span>Looks</span><input type="number" id="cGroups" min="1" max="8" value="${l.groups}" title="How many different looks (gender, hair, outfit) are mixed"></div>
-      ${(l.history || []).length > 1 ? `<div class="row"><span>Version</span><select id="pVer">${l.history.map((h, i) =>
-        `<option value="${i}" ${h.imgUrl === l.imgUrl ? "selected" : ""}>v${i + 1}: seed ${h.spec.seed}, ${h.spec.count} people</option>`).join("")}</select></div>` : ""}
+      ${versionUi(l, (h) => `seed ${h.spec.seed}, ${h.spec.count} people`)}
       <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
         <button id="pDice" title="New layout and looks">&#x1F3B2;</button></span></div>
       <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render crowd"}</button>
@@ -1777,13 +1974,58 @@
     $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
     $("pRender").onclick = () => renderLayer(l);
     $("pDel").onclick = () => deleteSel();
-    if ($("pVer")) $("pVer").onchange = async (e) => {
-      const h = l.history[+e.target.value];
+    wireVersionUi(l, async (h) => {
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; l.figures = h.figures;
       Object.assign(l, { region: h.spec.region, count: h.spec.count, style: h.spec.style, facing: h.spec.facing,
         groups: h.spec.groups, seed: h.spec.seed });
       crowdPreview(l); renderProps(); renderLayers(); draw(); save();
+    });
+  }
+
+  // ---------- versions (the renders of a layer): pick, pin, delete. Only the list changes: the picture files stay in
+  // output/ (other panels, projects or panel layers may use them).
+  const MAX_VERSIONS = 12;                     // newest unpinned ones are kept; pinned ones never drop out
+  const numberVersions = (H) => H.forEach((h, i) => { if (!h.n) h.n = i + 1; });
+  function addVersion(l, entry) {
+    const H = (l.history || []).slice();
+    numberVersions(H);
+    H.push({ ...entry, n: H.reduce((m, h) => Math.max(m, h.n), 0) + 1 });
+    while (H.length > MAX_VERSIONS) {
+      const k = H.findIndex((h) => !h.pin);
+      if (k < 0 || k === H.length - 1) break;
+      H.splice(k, 1);
+    }
+    l.history = H;
+  }
+  function versionUi(l, desc) {
+    const H = l.history || [];
+    if (H.length < 2) return "";
+    numberVersions(H);
+    const cur = H.find((h) => h.imgUrl === l.imgUrl), others = H.filter((h) => h !== cur && !h.pin).length;
+    return `<div class="row"><span>Version</span><select id="pVer">${H.map((h, i) => `<option value="${i}" ${h === cur ? "selected" : ""}>${h.pin ? "&#x2605; " : ""}v${h.n}: ${desc(h)}</option>`).join("")}</select></div>
+      ${cur ? `<div class="btns"><button id="pVerPin" title="A pinned version is never dropped (a layer keeps its last ${MAX_VERSIONS} renders) and stays when you delete the others">${cur.pin ? "Unpin" : "Pin"}</button>
+        <button id="pVerDel" class="danger" ${cur.pin ? 'disabled title="Unpin it first"' : 'title="Remove this version from the list and show the one before it"'}>Delete this version</button>
+        <button id="pVerOthers" class="danger" ${others ? "" : "disabled"} title="Remove every other version except pinned ones">Delete the others</button></div>` : ""}`;
+  }
+  function wireVersionUi(l, apply) {             // apply(h): show version h (type-specific: settings, image, redraw)
+    const H = l.history || [], cur = () => H.find((h) => h.imgUrl === l.imgUrl);
+    if ($("pVer")) $("pVer").onchange = (e) => apply(H[+e.target.value]);
+    if ($("pVerPin")) $("pVerPin").onclick = () => { const c = cur(); if (!c) return; c.pin = !c.pin; renderProps(); save(); };
+    if ($("pVerDel")) $("pVerDel").onclick = async () => {
+      const c = cur(); if (!c || c.pin) return;
+      const i = H.indexOf(c);
+      l.history = H.filter((h) => h !== c);
+      await apply(l.history[Math.max(0, i - 1)]);
+      status(`Version v${c.n} removed from the list (its picture stays in output/).`);
+    };
+    if ($("pVerOthers")) $("pVerOthers").onclick = () => {
+      const c = cur(); if (!c) return;
+      const gone = H.filter((h) => h !== c && !h.pin);
+      if (!gone.length || !confirm(`Delete ${gone.length} other version${gone.length > 1 ? "s" : ""} of "${l.name}"? Pinned versions stay.`)) return;
+      l.history = H.filter((h) => h === c || h.pin);
+      renderProps(); save();
+      status(`${gone.length} version${gone.length > 1 ? "s" : ""} removed from the list (the pictures stay in output/).`);
     };
   }
 
@@ -1875,7 +2117,7 @@
         if (l.type === "crowd") l.figures = recipe.layout.figures;
         if (opt && opt.edit) l.renderedSpec = { ...spec, edit: opt.edit };
         if (opt && opt.after) opt.after(l, oldBox, oldH);
-        l.history = (l.history || []).concat([{ imgUrl: url, spec: l.renderedSpec, t: Date.now(), ...(l.figures && l.type === "crowd" ? { figures: l.figures } : {}) }]).slice(-12);
+        addVersion(l, { imgUrl: url, spec: l.renderedSpec, t: Date.now(), ...(l.figures && l.type === "crowd" ? { figures: l.figures } : {}) });
         break;
       }
     } catch (err) {
@@ -1943,8 +2185,8 @@ Cancel = render them first (Render all)`)) {
       const u = new URL(l.imgUrl, location.origin);
       const file = { subfolder: u.searchParams.get("subfolder").replace(/\\/g, "/"), filename: u.searchParams.get("filename") };
       if (l.type === "crowd") return { ...file, full: true, crowd: true, figures: l.figures, x: S.scale.width / 2, y: S.scale.height,
-        h: S.scale.height, flip: false };
-      return { ...file,
+        h: S.scale.height, flip: false, occlude: l.occlude !== false };
+      return { ...file, occlude: l.occlude !== false,
         x: l.x, y: l.y, h: charBox(l).h, flip: !!l.flip, lean: Math.round(leanOf(l) * 1000) / 1000, ...(l.creature ? { creature: l.creature } : { character: l.charId }),
         outfit: l.outfit, colors: l.colors || "", tags: l.tags || "", angle: angleOf(l), edited: !!(l.renderedSpec && l.renderedSpec.edit),
         ...(l.type === "pair" ? { pair_chars: [{ character: l.a.charId, outfit: l.a.outfit, colors: l.a.colors || "", side: "left" },
@@ -2126,6 +2368,8 @@ Cancel = render them first (Render all)`)) {
     const l = panelOn ? null : hit(px, py);
     if (panelOn && S.tool === "move") hint("A panel layer is visible: hide it (eye icon) to edit the layout.");
     S.sel = l ? l.id : (S.layers.find((x) => x.type === "plate") || {}).id;
+    if (!l && !panelOn && $("showObjects").checked) { const ob = objAt(px, py); S.objPick = ob ? ob.id : null;
+      if (ob) status(`${ob.label}, ${ob.dist_m} m away${ob.hidden ? " (switched off)" : ""}`); }
     if (l && !l.locked) S.drag = l.type === "crowd" ? { layer: l, crowd: true, px, py, r0: l.region.slice() }
       : { layer: l, dx: px - l.x, dy: py - l.y };
     renderLayers(); renderProps(); draw();
@@ -2155,6 +2399,11 @@ Cancel = render them first (Render all)`)) {
       let ny = S.mouse[1] - d.dy;
       if (S.scale.horizon_y !== null) ny = Math.max(S.scale.horizon_y + 10, ny);
       d.layer.x = S.mouse[0] - d.dx; d.layer.y = Math.min(S.scale.height, ny);
+      if (d.layer.type === "character" && $("showWalls").checked) {
+        const sn = e.altKey ? null : wallSnap(d.layer.x, d.layer.y);
+        if (sn) { d.layer.x = sn.q[0]; d.layer.y = sn.q[1]; }
+        d.layer.wall = sn ? sn.w.id : null;
+      }
       renderProps();
     }
     draw();
@@ -2255,6 +2504,8 @@ Cancel = render them first (Render all)`)) {
   $("zoomIn").onclick = () => zoomBy(1.2);
   $("zoomOut").onclick = () => zoomBy(1 / 1.2);
   ["showSpots", "showRuler", "showHorizon", "showFloor"].forEach((id) => ($(id).onchange = draw));
+  $("showObjects").onchange = () => { if ($("showObjects").checked && !objOn()) loadObjects(false, true); renderProps(); draw(); };
+  $("showWalls").onchange = () => { if ($("showWalls").checked && !(S.walls && S.walls.key === wallKey())) loadWalls(); renderProps(); draw(); };
   $("loc").onchange = () => loadLocation($("loc").value);
   $("view").onchange = $("lighting").onchange = () => loadLocation($("loc").value, $("view").value, $("lighting").value);
   window.addEventListener("resize", () => { layoutSide(); resize(); });

@@ -39,13 +39,19 @@ It runs locally on your computer inside ComfyUI and opens in the browser at **ht
 3. **Setup check** (Documentation menu): lists the node packs and models the app needs and marks what is missing.
    It opens by itself (once per browser session) when something required is missing. Missing node packs: install
    them with ComfyUI Manager, then restart ComfyUI. Missing models: **Download** (or **Download all missing
-   required**) fetches them from Hugging Face into ComfyUI's `models/` folder after you confirm; the panel checkpoint
+   required**) fetches them from Hugging Face into the right folder after you confirm (the folder is shown next to each
+   model: ComfyUI's `models/...`, or the ControlNet Aux pack's own `ckpts/...` for DWPose and Depth Anything). Models
+   made of several files (the object model) are fetched file by file into their own folder. The panel checkpoint
    comes from Civitai, so its link opens in your browser (you need to be logged in). Downloads keep running when you
-   close the window. Two small models (DWPose, Depth Anything) download themselves the first time they are used.
+   close the window. The object model (OneFormer, 0.9 GB) is optional: only **Objects** (11.11) needs it.
 4. **First run on a new ComfyUI**: when there is no `ComfyUI/user/comic_bank` folder yet, the app creates it with the
-   starter data (project defaults, option lists, the pose library with its gallery pictures and one location, an
-   Office, so Panel mode has a plate to start with; a bank without any location gets it too). Existing files are
-   never overwritten.
+   starter data: project defaults, option lists, the pose library with its gallery pictures, one location (an Office,
+   with its depth map, walls and objects already found), two original characters (**Iris Halden** and **Dorian Vale**)
+   and the **Starter: Office** project with both of them rendered and placed (Dorian behind a chair, to show the
+   hiding behind objects). Their two renders go into `output/comic_studio/layers/`. A bank without any location,
+   character or project gets the matching starter part too. Existing files are never overwritten. The starter
+   characters come without their LoRAs: they render from their descriptions, so faces vary more between renders
+   (train a LoRA for them in Assets to fix that).
 
 ### Your first panel in ten steps
 1. Go to **Assets → Create → Character** and build a character step by step (race, gender, build, head, body, outfit).
@@ -87,7 +93,7 @@ top-right) shows progress.
 ┌ menu bar: File · Edit · View ──────────────────────────── project status (saved / saving) ┐
 ├ project tabs ──────────────────────────────────────────────────────────────────────────────┤
 ├ mode bar: Assets | Panel · Page · Keyframes  + context bar (canvas size, print size, scale) ┤
-├ location bar (Panel mode): Location · View · Lighting · Spots · Scale ruler · Horizon · Floor ┤
+├ location bar (Panel mode): Location · View · Lighting · Spots · Scale ruler · Horizon · Floor · Walls · Objects ┤
 │ tools │ panels list │            canvas (zoom, pan, minimap)            │ Layers / Properties │
 └───────┴─────────────┴───────────────────────────────────────────────────┴─────────────────────┘
 ```
@@ -317,7 +323,7 @@ a LoRA gets you the same face and design every time.
 **Location** (your locations; ones made in Assets but not yet used are exported when picked), **Update from Assets**
 (re-export after you changed the location in Assets), **View** (camera views of the place), **Lighting** (day, night,
 variants), and overlays: **Spots** (scale spots and focal points), **Scale ruler** (shows how tall a 1.70 m person is
-at the cursor's floor line), **Horizon**, **Floor**.
+at the cursor's floor line), **Horizon**, **Floor**, **Walls** (11.10), **Objects** (11.11).
 
 ### The scene scale (why characters are the right size)
 Every location view knows its floor perspective: how tall a person is at every floor line. Placing a character uses
@@ -350,10 +356,12 @@ Select a character layer to see its **Properties**:
 | Pose | the pose (dropdown), **Gallery…** (visual pose picker, chapter 9), **From picture…** (pose from any image) |
 | Face toward | none / left / right: turned versions of poses where available, plus "looking to the side" |
 | Feet x, y | exact position of the feet on the plate |
+| Against wall | shown when Walls are found: puts the feet on that wall's stand line (11.10); "-" = free |
+| Behind objects | shown when Objects are found (11.11): on = nearer objects hide this character; off = always in front |
 | Auto scale | size from height + depth (on) or by hand (off) |
 | Seed | the random seed; the dice gives a new one |
 | Extra tags | added to this character's prompt only (e.g. `smile, holding phone`) |
-| Version | earlier renders and edits of this layer; pick one to switch back |
+| Version | earlier renders and edits of this layer (the last 12); pick one to switch back. **Pin** keeps a version for good (marked ★; pinned ones never drop out and survive deleting). **Delete this version** removes it from the list and shows the one before; **Delete the others** keeps only the shown version plus pinned ones. The pictures stay in output/. Pairs and crowds have the same row |
 | Render / Re-render, Flip, Delete | |
 
 - **Size by eye**: a small square on top of the selected character's head is a **size handle**; drag it to size the
@@ -488,7 +496,35 @@ Detected automatically (by color and from a depth map, so floor between and unde
 - **Auto-detect**: detect again.
 Crowds only stand on the floor; characters dragged off it get a "feet off the floor" warning.
 
-### 11.10 Black & white (this panel)
+### 11.10 Walls
+Turn on **Walls** in the location bar: the room's walls are found from the depth map, the same way as the floor
+(~4 s the first time, then instant; a depth map is made first if the view has none). Each wall is tinted with a label
+(*left wall*, *back wall*, *right wall*), and a dashed white **stand line** runs along its foot, a little in front of
+it, where someone with their back against the wall would stand.
+- **Snap**: with Walls on, dragging a character near a stand line snaps their feet onto it. Hold **Alt** while dragging
+  to place them freely.
+- **Against wall** (character properties): pick a wall and the character moves onto its stand line.
+- **Plate → Walls**: a checkbox per wall. Untick a wrong one (a cupboard front, a window seen as a wall) to hide it.
+  **Find again** detects the walls once more (after you changed the floor or the horizon).
+Walls are vertical: something only counts if it rises above about 1.6 m (or reaches the top of the picture), so
+desks, beds and counters are not walls.
+
+### 11.11 Objects
+Turn on **Objects** in the location bar: the furniture and other things in the picture (desks, chairs, doors, plants,
+cupboards, screens...; 150 kinds) are found and placed in depth (~7 s the first time, then instant; needs the optional
+object model, see the Setup check). Each object gets an outline and its name.
+- **Hidden behind objects**: a character standing behind a desk is hidden by it, legs or more, on the canvas while you
+  drag and in **Make Panel** (also Compose, the face passes and crowds, figure by figure). What counts is distance: an
+  object hides a character when it is at least 30 cm nearer to the camera than the character's feet. This works
+  whether Objects is switched on or not, once the view's objects have been found.
+- **Click an object** (with Objects on) to pick it: it lights up, its name and distance show in the status bar and in
+  the plate's list.
+- **Plate → Objects**: the list with distances. Untick an object so it hides nobody (e.g. a rug, or a wrongly found
+  shape). **Find again** looks once more (after a new depth map, floor or horizon).
+- **Behind objects** (character properties): untick it to keep that character in front of everything (someone
+  sitting on a desk, standing on a chair).
+
+### 11.12 Black & white (this panel)
 **Make Panel outputs black & white**: the panel is finished in manga black & white (the color version is saved too).
 Settings as in 13.2.
 
@@ -623,6 +659,13 @@ Comic Studio runs large AI models on one consumer graphics card. These are the k
 
 ### Scene, scale and camera
 - The floor is one area: painted separate pieces keep only the biggest.
+- Walls: up to four flat, upright walls per view, found from the depth map. Curved walls, walls far down a corridor
+  and walls hidden behind furniture can be missed; big cupboards or shelves can count as a wall (untick them).
+  Snapping places the feet only: the pose is not changed to lean against the wall.
+- Objects: found by shape and colour, so drawn styles can confuse it (a chalkboard may be called a screen), and small
+  things (cups, books) are often merged into what they stand on. Distances come from the depth map: thin parts (chair
+  legs, plant leaves) and objects whose outline blends into the background can hide a little too much or too little.
+  There are no sit or stand spots yet: placing someone *on* a chair is still done by hand (untick Behind objects).
 - The scale assumes a flat floor; stairs, slopes and several floor levels are not modelled.
 - High/low camera: cut-outs lean but are not truly foreshortened; the angle-aware render helps but a top-down view of a
   standing character remains an approximation.

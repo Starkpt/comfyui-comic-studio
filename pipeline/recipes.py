@@ -268,7 +268,14 @@ def make_panel(location, layers, view=None, lighting=None, seed=1, integrate_den
     b = Bank(BANK_ROOT)
     p = b.project["prompt"]
     L = b.assemble_location(location, view, lighting)
-    geo = json.dumps([{k: l[k] for k in ("subfolder", "filename", "x", "y", "h", "flip", "lean", "full", "figures") if k in l}
+    import objects as OB                             # hide people behind the location's objects (when found)
+    ldir = os.path.join(BANK_ROOT, "locations", location)
+    for l in layers:
+        if l.get("occlude", True) and "occ" not in l:
+            o = OB.occ_spec(ldir, L["view"], l.get("y", 0), l.get("figures") if l.get("full") else None)
+            if o:
+                l["occ"] = o
+    geo = json.dumps([{k: l[k] for k in ("subfolder", "filename", "x", "y", "h", "flip", "lean", "full", "figures", "occ") if k in l}
                       for l in layers])
     G = {
         "set": {"class_type": "ComicPanelSettings", "inputs": {"aspect": "portrait"}},

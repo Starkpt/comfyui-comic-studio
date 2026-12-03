@@ -1,0 +1,72 @@
+# Original character (test LoRA #1). Tags marked  # verify  still need a look in test renders.
+id: dorian_vale
+name: Dorian Vale
+source: original
+version: 3
+
+identity:
+  height_m: 1.85                # real height; scales the character against location placement guides
+  # messy middle part (user ref 2026-11-26): short-medium textured hair, center part, curtain bangs to the brows, short nape and sides
+  tags: "1boy, male focus, adult, handsome, tall male, toned male, broad shoulders, black hair, dark grey hair, short hair, messy hair, parted bangs, center part, curtained hair, textured hair, (dark red eyes:1.3), brown eyes, (small stud earrings:1.2), (silver stud earrings:1.2), tiny earrings, metal earrings"   # verify: hair shade + middle part
+  natural: "Dorian: a tall, handsome man in his late twenties, about 1.85 m, with an athletic, fit build and broad shoulders; charcoal grayish-black hair in a messy middle part (short-to-medium textured hair parted in the center, curtain bangs falling to the brows, short at the sides and nape); very dark red-brown eyes; small silver ball stud earrings in both ears"
+  palette: { hair: "#2e2f33", eyes: "#660000", skin: "#e8c9ad", earrings: "#c9ccd1" }
+  negative: "pearl earrings, dangling earrings, drop earrings, large earrings, hoop earrings, colored earrings, gem earrings, blue earrings, black earrings, white hair, silver hair, light grey hair, blonde hair, brown hair, long hair, medium hair, mullet, hair over shoulders, ponytail, slicked back hair, buzz cut, hair between eyes, blue eyes, green eyes, bright red eyes, glowing eyes, pink eyes, orange eyes, light brown eyes, hazel eyes, amber eyes, red hair, multicolored hair, streaked hair, two-tone hair, colored inner hair, beard, facial hair, fat, skinny, old man, 1girl, female"
+
+variants:
+  default: main
+  main:
+    tags: ""
+    natural: ""
+    outfits: [casual, corporate, gym]
+    forms: []
+    lora:
+      file: characters/dorian_vale_main_v7.safetensors   # relative to models/loras; v7 = v6 + jeans knee highlights removed from dataset
+      trigger: dorian_vale
+      strength: { model: 0.85, clip: 0.85 }
+      trained_on: NoobAI-XL-v1.1
+      status: trained
+    refs: refs/main/
+    dataset: dataset/main/
+
+forms: {}
+
+# Color slots ({shirt}, {suit}...) come from `colors` (first = default) or the node's outfit_colors field.
+outfits:
+  casual:
+    tags: "({shirt} shirt:1.2), t-shirt, short sleeves, (plain shirt:1.2), blank shirt, loose shirt, (light grey denim jeans:1.3), (matte denim:1.2), (evenly colored jeans:1.1), denim pants, jeans, jeans pockets, black sneakers, white soles"
+    natural: "a plain, regular-fit {shirt} t-shirt with no print, logo or text; intact light gray jeans (no rips); plain black low-top sneakers with white rubber soles, black laces and a small gray heel tab, no brand marks"
+    negative: "(knee highlights:1.3), shiny knees, light reflection on knees, faded knees, whiskering, worn jeans, (logo:1.2), (emblem:1.3), chest emblem, embroidery, patch, badge, symbol, pocket emblem, print, text on clothes, graphic shirt, brand name, writing, jacket, hoodie, shorts, tight shirt, muscle shirt, torn jeans, ripped jeans, torn clothes, striped footwear, stripes, slacks, dress pants, (leather pants:1.3), (shiny pants:1.2), dark jeans, black jeans, black pants, raw denim, latex pants, sweatpants, trousers, swoosh, logo on shoes"
+    colors: { shirt: [navy blue, black, white, olive green] }
+    ref: refs/outfits/casual.png
+  corporate:
+    tags: "{suit} suit, formal, suit jacket, {shirt} dress shirt, collared shirt, {tie} necktie, black pants, black footwear, dress shoes"
+    natural: "a fitted {suit} business suit with a {shirt} dress shirt and a {tie} tie, black dress trousers and black leather dress shoes"
+    negative: "bow tie, vest, tuxedo, logo, pin, badge, sneakers, holding, towel, cloth"
+    colors: { suit: [charcoal grey, navy blue, black], shirt: [white, light blue, black], tie: [black, dark red, navy blue] }
+    ref: refs/outfits/corporate.png
+  gym:
+    tags: "{top}, sportswear, black shorts, athletic shorts, bare arms, {shoes}"
+    natural: "gym wear: a {top}, black athletic shorts and {shoes}, all plain with no logos"
+    negative: "logo, print, text on clothes, brand name, stripes, side stripe, striped shorts, colored trim, red trim, jeans, long pants"
+    colors: { top: [grey tank top, black tank top, black t-shirt], shoes: [black sneakers, grey running shoes] }
+    ref: refs/outfits/gym.png
+
+# Expressions for the LoRA dataset and for panels (Danbooru tags). Personality: calm, confident, a little teasing.
+expressions:
+  neutral: "expressionless, closed mouth"
+  smile: "smile, closed mouth"
+  grin: "grin, smirk"
+  laughing: "laughing, open mouth, closed eyes"
+  angry: "angry, frown, clenched teeth"
+  serious: "serious, frown"
+  sad: "sad, looking down"
+  surprised: "surprised, open mouth, wide-eyed"
+  embarrassed: "embarrassed, blush, looking away"
+  thinking: "thinking, hand on own chin"
+  tired: "tired, half-closed eyes"
+
+items: []
+
+detailer:
+  tags: "1boy, handsome, black hair, dark grey hair, short hair, messy hair, parted bangs, center part, (dark red eyes:1.3), brown eyes, (small stud earrings:1.2), (silver stud earrings:1.2)"
+

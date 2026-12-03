@@ -1,0 +1,126 @@
+{
+ "id": "starter_office",
+ "name": "Starter: Office",
+ "created": 1796300000.0,
+ "updated": 1796300000.0,
+ "version": 1,
+ "panels": [
+  {
+   "id": "p1",
+   "name": "Panel 1",
+   "loc": {
+    "id": "office",
+    "view": "main",
+    "lighting": "day"
+   },
+   "hands": true,
+   "layers": [
+    {
+     "type": "character",
+     "charId": "dorian_vale",
+     "name": "Dorian Vale",
+     "height_m": 1.85,
+     "outfit": "casual",
+     "face": "none",
+     "flip": false,
+     "autoScale": true,
+     "locked": false,
+     "seed": 31337,
+     "tags": "",
+     "imgBox": {
+      "x0": 256,
+      "y0": 8,
+      "x1": 605,
+      "y1": 1151,
+      "w": 350,
+      "h": 1144,
+      "feetX": 465.8900912042047
+     },
+     "id": 101,
+     "x": 675,
+     "y": 975,
+     "pose": "waving",
+     "visible": true,
+     "imgUrl": "/view?filename=starter_dorian_vale.png&subfolder=comic_studio%5Clayers&type=output",
+     "renderedSpec": {
+      "outfit": "casual",
+      "colors": "",
+      "pose": "waving",
+      "face": "none",
+      "seed": 31337,
+      "tags": "",
+      "items": "(inventory)"
+     },
+     "history": [
+      {
+       "imgUrl": "/view?filename=starter_dorian_vale.png&subfolder=comic_studio%5Clayers&type=output",
+       "spec": {
+        "outfit": "casual",
+        "colors": "",
+        "pose": "waving",
+        "face": "none",
+        "seed": 31337,
+        "tags": "",
+        "items": "(inventory)"
+       },
+       "t": 1796300000000
+      }
+     ]
+    },
+    {
+     "type": "character",
+     "charId": "iris_halden",
+     "name": "Iris Halden",
+     "height_m": 1.65,
+     "outfit": "shirt_skirt",
+     "face": "none",
+     "flip": false,
+     "autoScale": true,
+     "locked": false,
+     "seed": 9578,
+     "tags": "",
+     "imgBox": {
+      "x0": 264,
+      "y0": 22,
+      "x1": 628,
+      "y1": 1144,
+      "w": 365,
+      "h": 1123,
+      "feetX": 447.61384976525824
+     },
+     "id": 102,
+     "x": 430,
+     "y": 1010,
+     "pose": "standing_front",
+     "visible": true,
+     "imgUrl": "/view?filename=starter_iris_halden.png&subfolder=comic_studio%5Clayers&type=output",
+     "renderedSpec": {
+      "outfit": "shirt_skirt",
+      "colors": "",
+      "pose": "standing_front",
+      "face": "none",
+      "seed": 9578,
+      "tags": "",
+      "items": "(inventory)"
+     },
+     "history": [
+      {
+       "imgUrl": "/view?filename=starter_iris_halden.png&subfolder=comic_studio%5Clayers&type=output",
+       "spec": {
+        "outfit": "shirt_skirt",
+        "colors": "",
+        "pose": "standing_front",
+        "face": "none",
+        "seed": 9578,
+        "tags": "",
+        "items": "(inventory)"
+       },
+       "t": 1796300000000
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "pages": []
+}
