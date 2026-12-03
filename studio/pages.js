@@ -104,11 +104,26 @@
   }
 
   // ---------- drawing (shared by screen and export; k = output px per page px, o = offset) ----------
+  // Credit mark: small, low-opacity "Made with Comic Studio" at the bottom right, inside the trim (bleed gets cut off)
+  // and in the margin, so it sits below the panels. On by default; the page's "Credit mark" switch turns it off.
+  const CREDIT = "Made with Comic Studio";
+  function drawCredit(g, p, k, ox, oy) {
+    const [W, H] = dims(p), b = mm(p, p.bleed), pad = mm(p, Math.min(3, Math.max(1, (p.margin || 0) / 2)));
+    const size = Math.max(6, mm(p, 2)) * k;                       // ~2 mm tall text (about 6 pt)
+    g.save();
+    g.font = `${size}px "Segoe UI", Arial, sans-serif`; g.textAlign = "right"; g.textBaseline = "alphabetic";
+    g.globalAlpha = 0.5; g.lineJoin = "round";
+    const x = ox + (W - b - pad) * k, y = oy + (H - b - pad) * k;
+    g.lineWidth = size / 4; g.strokeStyle = "#fff"; g.strokeText(CREDIT, x, y);   // light halo: readable on art too
+    g.fillStyle = "#222"; g.fillText(CREDIT, x, y);
+    g.restore();
+  }
   function drawPage(g, p, k, ox, oy, screen) {
     const [W, H] = dims(p), T = trim(p);
     g.fillStyle = "#fff"; g.fillRect(ox, oy, W * k, H * k);
     for (const [i, f] of p.frames.entries()) drawFrame(g, p, f, k, ox, oy, screen, i + 1);
     for (const b of p.bubbles) drawBubble(g, p, b, k, ox, oy);
+    if (p.credit !== false) drawCredit(g, p, k, ox, oy);
     if (screen) {
       g.save(); g.lineWidth = 1;
       g.strokeStyle = "rgba(255,0,0,.55)"; g.setLineDash([6, 4]); g.strokeRect(ox + T.x * k, oy + T.y * k, T.w * k, T.h * k);
@@ -346,6 +361,7 @@
         ${p.template === "custom" ? `<option value="custom" selected>(custom)</option>` : ""}</select></div>
       <div class="kv">${Math.round(W)} x ${Math.round(H)} px incl. bleed &middot; ${p.frames.length} frames, ${p.bubbles.length} bubbles</div>
       <div class="btns"><button id="pgAuto">Fill frames with panels in order</button></div>
+      <label class="chk" title="A small &quot;${CREDIT}&quot; at the bottom right of the page (shown here and in the export)"><input type="checkbox" id="pgCredit" ${p.credit !== false ? "checked" : ""}> Credit mark (&quot;${CREDIT}&quot;)</label>
       <h3 style="margin-top:12px">Black &amp; white page</h3>
       <label class="chk"><input type="checkbox" id="pgBw" ${p.bw && p.bw.on ? "checked" : ""}> Every panel on this page in black &amp; white (manga)</label>
       ${p.bw && p.bw.on ? CS.bwFields(p.bw, "pg") + `<div class="btns"><button class="primary" id="pgBwGo">Make / update B&amp;W</button></div>
@@ -369,6 +385,7 @@
     $("pgBw").onchange = (e) => { p.bw = { ...CS.BW_DEF, ...(p.bw || {}), on: e.target.checked }; CS.save(); renderProps(); CS.draw(); };
     if ($("pgBwGo")) $("pgBwGo").onclick = () => updatePageBw(p);
     if (p.bw && p.bw.on) CS.wireBwFields("pg", () => p.bw, () => { CS.save(); renderProps(); CS.draw(); });
+    $("pgCredit").onchange = upd((t) => (p.credit = t.checked));
     $("pgAuto").onclick = upd(() => p.frames.forEach((f, i) => (f.panelId = (S.project.panels[i] || {}).id || f.panelId)));
   }
 

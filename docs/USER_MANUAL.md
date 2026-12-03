@@ -579,6 +579,8 @@ A new panel layer is made; the color one stays. On a B&W layer the button reads 
 - **Layout**: 1 splash, 2 tiers, 3 tiers, 2×2 grid, 2×3 grid, Big top + 2, Manga 5, Manga 6 (or custom after
   splitting). **Fill frames with panels in order** assigns panels in reading order.
 - Red dashes = trim (page edge), blue = safe area.
+- **Credit mark**: a small, faint "Made with Comic Studio" at the bottom right of the page, inside the trim and
+  in the margin. On by default for every page, shown on screen and in the export; untick it to remove it.
 - **Black & white page**: every panel on the page in black & white with one setting. The page keeps its own B&W
   versions (your panels stay in color); it shows how many panels need an update, **Make / update B&W** refreshes them,
   and Export makes any missing ones.
@@ -594,7 +596,7 @@ Bubble tool (**T** or 💬), click to add. Properties: **Type** (speech, thought
 
 ### Export
 **Export PNG** (top right or File → Export page PNG): the page at its print size and DPI including bleed. It is
-downloaded and also saved to `output/comic_studio/pages/`.
+downloaded and also saved to `output/comic_studio/pages/`. The credit mark is included unless you turned it off in the page settings.
 
 ---
 
