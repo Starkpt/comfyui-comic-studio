@@ -274,6 +274,8 @@ def make_panel(location, layers, view=None, lighting=None, seed=1, integrate_den
         if l.get("occlude", True) and "occ" not in l:
             o = OB.occ_spec(ldir, L["view"], l.get("y", 0), l.get("figures") if l.get("full") else None)
             if o:
+                if l.get("seat_n"):                    # a sitter's own seat never covers them
+                    o["hide"] = list(o.get("hide", [])) + [int(l["seat_n"])]
                 l["occ"] = o
     geo = json.dumps([{k: l[k] for k in ("subfolder", "filename", "x", "y", "h", "flip", "lean", "full", "figures", "occ") if k in l}
                       for l in layers])

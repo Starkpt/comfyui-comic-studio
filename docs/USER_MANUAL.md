@@ -358,6 +358,7 @@ Select a character layer to see its **Properties**:
 | Feet x, y | exact position of the feet on the plate |
 | Against wall | shown when Walls are found: puts the feet on that wall's stand line (11.10); "-" = free |
 | Behind objects | shown when Objects are found (11.11): on = nearer objects hide this character; off = always in front |
+| Seat | shown when seats are found (11.11): sit the character on a seat (moves them there, sitting pose) or "standing" |
 | Auto scale | size from height + depth (on) or by hand (off) |
 | Seed | the random seed; the dice gives a new one |
 | Extra tags | added to this character's prompt only (e.g. `smile, holding phone`) |
@@ -523,6 +524,13 @@ object model, see the Setup check). Each object gets an outline and its name.
   shape). **Find again** looks once more (after a new depth map, floor or horizon).
 - **Behind objects** (character properties): untick it to keep that character in front of everything (someone
   sitting on a desk, standing on a chair).
+- **Sit spots**: every seat found (chairs, swivel chairs, armchairs, stools, sofas, benches, beds) gets a green **sit**
+  mark at its front edge, where a sitter's feet go; sofas, benches and beds get one per 60 cm. Drag a character onto a
+  mark and it snaps there and switches to the **sitting** pose (render to use it); the mark turns orange while taken.
+  Drag it off again and it gets its previous pose back. **Alt**-drag places freely without snapping. The **Seat** row
+  in the character properties picks a seat from a list (or "standing"). The character's own seat never hides them.
+- **Feet inside furniture**: when a character's feet stand inside a desk, cupboard or other object, the properties
+  show a warning with **Move to free floor**, which moves them to the nearest free floor spot.
 
 ### 11.12 Black & white (this panel)
 **Make Panel outputs black & white**: the panel is finished in manga black & white (the color version is saved too).
@@ -667,7 +675,9 @@ Comic Studio runs large AI models on one consumer graphics card. These are the k
 - Objects: found by shape and colour, so drawn styles can confuse it (a chalkboard may be called a screen), and small
   things (cups, books) are often merged into what they stand on. Distances come from the depth map: thin parts (chair
   legs, plant leaves) and objects whose outline blends into the background can hide a little too much or too little.
-  There are no sit or stand spots yet: placing someone *on* a chair is still done by hand (untick Behind objects).
+  Sit spots: the character is rendered on its own, so the render brings its own seat and covers the plate's chair
+  (Make Panel blends it in); the pose is the library's one sitting pose, seen from the front. Only the feet position
+  is checked against furniture, not the whole body.
 - The scale assumes a flat floor; stairs, slopes and several floor levels are not modelled.
 - High/low camera: cut-outs lean but are not truly foreshortened; the angle-aware render helps but a top-down view of a
   standing character remains an approximation.

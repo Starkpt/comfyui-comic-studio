@@ -1261,7 +1261,10 @@
       ${wallList().length ? `<div class="row"><span>Against wall</span><select id="pWall"><option value="">-</option>${wallList().map((w) =>
         `<option value="${w.id}" ${l.wall === w.id ? "selected" : ""}>${esc(w.side)} wall</option>`).join("")}</select></div>` : ""}
       ${objOn() ? `<div class="row"><span>Behind objects</span><label class="chk"><input type="checkbox" id="pOcc" ${l.occlude === false ? "" : "checked"}>
-        hidden by nearer objects</label></div>` : ""}
+        hidden by nearer objects</label></div>
+        ${!l.creature && seatSpots().length ? `<div class="row"><span>Seat</span><select id="pSeat"><option value="">standing (no seat)</option>${seatSpots().filter((sp) => !sp.obj.hidden).map((sp) =>
+          `<option value="${sp.obj.id}:${sp.k}" ${l.seat === `${sp.obj.id}:${sp.k}` ? "selected" : ""}>${esc(sp.obj.label)} ${sp.obj.n}${sp.k ? ` (place ${sp.k + 1})` : ""}</option>`).join("")}</select></div>` : ""}
+        ${(() => { const b = blockedBy(l.x, l.y, l); return b ? `<div class="row" style="color:#ffb454"><span>Feet</span><span>inside the ${esc(b.obj ? b.obj.label : b.label)} <button id="pFree" title="Move the character to the nearest free floor">Move to free floor</button></span></div>` : ""; })()}` : ""}
       <div class="row"><span>Feet x, y</span><span><input type="number" id="pX" value="${Math.round(l.x)}">
         <input type="number" id="pY" value="${Math.round(l.y)}"></span></div>
       <div class="row"><span>Auto scale</span><label class="chk"><input type="checkbox" id="pAuto" ${l.autoScale ? "checked" : ""}>
@@ -1295,6 +1298,15 @@
       l.wall = sn ? sn.w.id : null;
     });
     if ($("pOcc")) $("pOcc").onchange = upd((t) => (l.occlude = t.checked));
+    if ($("pSeat") && l.type === "character") $("pSeat").onchange = (e) => {
+      const before = l.seat, sp = seatSpots().find((q) => `${q.obj.id}:${q.k}` === e.target.value);
+      if (sp) { l.x = sp.x; l.y = sp.y; l.wall = null; l.seat = e.target.value; } else l.seat = null;
+      seatChanged(l, before); renderProps(); renderLayers(); draw(); save();
+    };
+    if ($("pFree")) $("pFree").onclick = () => {
+      const f = freeSpot(l); if (!f) return status("No free floor found nearby.");
+      l.x = f[0]; l.y = f[1]; renderProps(); draw(); save();
+    };
     $("pX").onchange = upd((t) => (l.x = +t.value));
     $("pY").onchange = upd((t) => (l.y = +t.value));
     $("pAuto").onchange = upd((t) => { if (!t.checked) l.h = charBox(l).h; l.autoScale = t.checked; });
@@ -1483,6 +1495,7 @@
   const objOn = () => !!(S.objects && !S.objects.busy && S.objects.key === wallKey() && S.objects.px);
   async function loadObjects(redo, find) {
     if (!S.loc) return;
+    if (!S.poseGroups) api("/comic/api/pose_list").then((L) => { S.poseGroups = Object.fromEntries(L.map((p) => [p.id, p.group])); }).catch(() => {});
     const key = wallKey();
     if (find) {
       S.objects = { key, list: [], busy: true }; renderProps();
@@ -1523,8 +1536,9 @@
     if (x < 0 || y < 0 || x >= W || y >= S.scale.height || !P[i + 3]) return null;
     return S.objects.list.find((o) => o.n === P[i + 2]) || null;
   }
-  function occluder(zl) {                      // the plate's pixels of the switched-on objects nearer than zl (10 cm steps)
+  function occluder(zl, skip) {                // the plate's pixels of the switched-on objects nearer than zl (10 cm steps)
     const o = S.objects, b = Math.floor(zl / 10) * 10, hs = new Set(o.list.filter((x) => x.hidden).map((x) => x.n));
+    if (skip) hs.add(skip);                    // a sitter's own seat never covers them
     const key = `${b}|${[...hs].join(",")}|${S.plate.src}`;
     let c = o.occ.get(key);
     if (c) return c;
@@ -1552,7 +1566,7 @@
       if (zl == null) continue;
       const [x, y] = toScreen(r.x, r.y);
       ctx.save(); ctx.beginPath(); ctx.rect(x, y, r.w * z, r.h * z); ctx.clip();
-      ctx.drawImage(occluder(zl), ox, oy, S.scale.width * z, S.scale.height * z); ctx.restore();
+      ctx.drawImage(occluder(zl, (seatOf(l) || { obj: {} }).obj.n), ox, oy, S.scale.width * z, S.scale.height * z); ctx.restore();
     }
   }
   function figRects(l) {
@@ -1567,6 +1581,70 @@
     await fetch(`/comic/api/location/${S.loc.id}/objects`, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ view: S.loc.view, hidden: S.objects.list.filter((x) => x.hidden).map((x) => x.id) }) });
     renderProps(); draw();
+  }
+  // ---------- sit / stand spots (from the objects): seats get sit spots (feet on the floor at the seat's front edge;
+  // dragging a character there snaps it and switches to a sitting pose); feet inside furniture are flagged.
+  const SEAT_RE = /chair|sofa|couch|bench|stool|seat|ottoman|\bbed\b/i;
+  const SIT_W_M = 0.6;                          // one sitter per 60 cm of sofa / bench / bed
+  const isSitPose = (id) => /sit|kneel|squat|seiza/i.test(id || "") || ((S.poseGroups || {})[(id || "").replace(/_right$/, "")] === "sitting");
+  function seatSpots() {
+    if (!objOn()) return [];
+    const o = S.objects;
+    if (o.seats) return o.seats;
+    const W = S.scale.width, H = S.scale.height, out = [];
+    for (const ob of o.list) {
+      if (!SEAT_RE.test(ob.label)) continue;
+      const y = ob.box[3] * H, x0 = ob.box[0] * W, x1 = ob.box[2] * W;
+      if (S.scale.horizon_y !== null && y <= S.scale.horizon_y + 10) continue;
+      const ppm = bodyPx(y) / refH(), wide = /sofa|couch|bench|bed/i.test(ob.label);
+      const n = wide ? Math.max(1, Math.min(4, Math.floor((x1 - x0) / ppm / SIT_W_M))) : 1;
+      for (let k = 0; k < n; k++) out.push({ obj: ob, k, x: x0 + (x1 - x0) * (k + 0.5) / n, y: y - 2, r: Math.max(14, ppm * 0.35) });
+    }
+    return (o.seats = out);
+  }
+  const seatOf = (l) => (l.seat && objOn() ? seatSpots().find((s) => `${s.obj.id}:${s.k}` === l.seat) || null : null);
+  function seatSnap(x, y) {
+    let best = null, bd = 1e9;
+    for (const sp of seatSpots()) {
+      if (sp.obj.hidden) continue;
+      const d = Math.hypot(sp.x - x, sp.y - y);
+      if (d < sp.r && d < bd) { bd = d; best = sp; }
+    }
+    return best;
+  }
+  function blockedBy(x, y, l) {                // the object whose floor footprint holds (x, y): feet inside furniture
+    if (!objOn()) return null;
+    const W = S.scale.width, H = S.scale.height, P = S.objects.px, own = seatOf(l);
+    for (const dy of [2, 6]) {
+      const yy = Math.round(y - dy), xx = Math.round(x);
+      if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+      const i = (yy * W + xx) * 4;
+      if (!P[i + 3]) continue;
+      const ob = S.objects.list.find((q) => q.n === P[i + 2]);
+      if (!ob || ob.hidden || (own && own.obj === ob)) continue;
+      const fz = S.objects.fz[yy], z = P[i] * 256 + P[i + 1];
+      if (fz != null && Math.abs(z - fz) < S.objects.margin) return ob;
+    }
+    return null;
+  }
+  function freeSpot(l) {                       // nearest floor point (rings of 6 px) where the feet are not in furniture
+    for (let r = 6; r < 400; r += 6)
+      for (let a = 0; a < 24; a++) {
+        const x = l.x + r * Math.cos(a * Math.PI / 12), y = l.y + r * Math.sin(a * Math.PI / 12);
+        if (S.scale.horizon_y !== null && y <= S.scale.horizon_y + 10) continue;
+        if (x >= 0 && y >= 0 && x < S.scale.width && y <= S.scale.height && onFloor(x, y) && !blockedBy(x, y, l)) return [x, y];
+      }
+    return null;
+  }
+  function seatChanged(l, before) {             // after a drag: sit down on a new seat / stand up again
+    const sp = seatOf(l);
+    if (sp && l.seat !== before) {
+      if (!isSitPose(l.pose)) { l.poseStand = l.pose; l.pose = "sitting"; }
+      status(`${l.name} sits on the ${sp.obj.label}${l.poseStand ? " (pose: sitting)" : ""}. Render to use it; Alt-drag places freely.`);
+    } else if (!l.seat && before) {
+      if (l.poseStand && isSitPose(l.pose)) { l.pose = l.poseStand; status(`${l.name} stands again (pose: ${l.pose}).`); }
+      delete l.poseStand;
+    }
   }
   async function ensureDepth(force) {          // depth map of this view -> floor detection also finds floor around furniture
     if (!S.loc || (!force && (S.scale.has_depth || !S.scale.floor_auto))) return false;
@@ -1765,6 +1843,15 @@
         const t = o.label + (o.hidden ? " (off)" : ""), tw = ctx.measureText(t).width + 8;
         ctx.fillRect(lx - tw / 2, ly - 8, tw, 15); ctx.fillStyle = `rgb(${col})`; ctx.fillText(t, lx, ly + 3);
       }
+      for (const sp of seatSpots()) {                     // sit spots: drag a character onto one
+        if (sp.obj.hidden) continue;
+        const [sx, sy] = toScreen(sp.x, sp.y), taken = S.layers.some((l) => l.seat === `${sp.obj.id}:${sp.k}`);
+        ctx.beginPath(); ctx.ellipse(sx, sy, Math.max(5, sp.r * S.view.z * 0.6), Math.max(3, sp.r * S.view.z * 0.22), 0, 0, 7);
+        ctx.fillStyle = taken ? "rgba(255,170,60,.45)" : "rgba(120,255,160,.35)"; ctx.fill();
+        ctx.strokeStyle = taken ? "rgba(255,170,60,.95)" : "rgba(120,255,160,.95)"; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(sx - 11, sy + 5, 22, 13);
+        ctx.fillStyle = "#cfffdc"; ctx.font = "10px Segoe UI"; ctx.fillText("sit", sx, sy + 15);
+      }
       ctx.restore();
     }
     if ($("showHorizon").checked && S.scale.horizon_y !== null) {
@@ -1885,6 +1972,15 @@
     const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
     $("prType").onchange = upd((t) => (l.pair = t.value));
     if ($("pOcc")) $("pOcc").onchange = upd((t) => (l.occlude = t.checked));
+    if ($("pSeat") && l.type === "character") $("pSeat").onchange = (e) => {
+      const before = l.seat, sp = seatSpots().find((q) => `${q.obj.id}:${q.k}` === e.target.value);
+      if (sp) { l.x = sp.x; l.y = sp.y; l.wall = null; l.seat = e.target.value; } else l.seat = null;
+      seatChanged(l, before); renderProps(); renderLayers(); draw(); save();
+    };
+    if ($("pFree")) $("pFree").onclick = () => {
+      const f = freeSpot(l); if (!f) return status("No free floor found nearby.");
+      l.x = f[0]; l.y = f[1]; renderProps(); draw(); save();
+    };
     $("pX").onchange = upd((t) => (l.x = +t.value));
     $("pY").onchange = upd((t) => (l.y = +t.value));
     $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
@@ -2186,7 +2282,7 @@ Cancel = render them first (Render all)`)) {
       const file = { subfolder: u.searchParams.get("subfolder").replace(/\\/g, "/"), filename: u.searchParams.get("filename") };
       if (l.type === "crowd") return { ...file, full: true, crowd: true, figures: l.figures, x: S.scale.width / 2, y: S.scale.height,
         h: S.scale.height, flip: false, occlude: l.occlude !== false };
-      return { ...file, occlude: l.occlude !== false,
+      return { ...file, occlude: l.occlude !== false, ...(seatOf(l) ? { seat_n: seatOf(l).obj.n } : {}),
         x: l.x, y: l.y, h: charBox(l).h, flip: !!l.flip, lean: Math.round(leanOf(l) * 1000) / 1000, ...(l.creature ? { creature: l.creature } : { character: l.charId }),
         outfit: l.outfit, colors: l.colors || "", tags: l.tags || "", angle: angleOf(l), edited: !!(l.renderedSpec && l.renderedSpec.edit),
         ...(l.type === "pair" ? { pair_chars: [{ character: l.a.charId, outfit: l.a.outfit, colors: l.a.colors || "", side: "left" },
@@ -2371,7 +2467,7 @@ Cancel = render them first (Render all)`)) {
     if (!l && !panelOn && $("showObjects").checked) { const ob = objAt(px, py); S.objPick = ob ? ob.id : null;
       if (ob) status(`${ob.label}, ${ob.dist_m} m away${ob.hidden ? " (switched off)" : ""}`); }
     if (l && !l.locked) S.drag = l.type === "crowd" ? { layer: l, crowd: true, px, py, r0: l.region.slice() }
-      : { layer: l, dx: px - l.x, dy: py - l.y };
+      : { layer: l, dx: px - l.x, dy: py - l.y, seat0: l.seat || null, x0: l.x, y0: l.y };
     renderLayers(); renderProps(); draw();
   });
   window.addEventListener("mousemove", (e) => {
@@ -2404,6 +2500,11 @@ Cancel = render them first (Render all)`)) {
         if (sn) { d.layer.x = sn.q[0]; d.layer.y = sn.q[1]; }
         d.layer.wall = sn ? sn.w.id : null;
       }
+      if (d.layer.type === "character" && !d.layer.creature && $("showObjects").checked && objOn()) {
+        const sp = e.altKey ? null : seatSnap(d.layer.x, d.layer.y);
+        if (sp) { d.layer.x = sp.x; d.layer.y = sp.y; d.layer.wall = null; }
+        d.layer.seat = sp ? `${sp.obj.id}:${sp.k}` : null;
+      } else if (d.layer.seat && Math.hypot(d.layer.x - d.x0, d.layer.y - d.y0) > 3) d.layer.seat = null;   // moved off it
       renderProps();
     }
     draw();
@@ -2414,7 +2515,7 @@ Cancel = render them first (Render all)`)) {
     if (S.drag && S.drag.crowd) { crowdPreview(S.drag.layer); renderProps(); }
     if (S.drag && S.drag.hz) { const y = S.scale.horizon_y; S.drag = null; S.hzBase = null; saveHorizon(y); return; }
     if (S.drag && S.drag.crop) { S.drag = null; renderProps(); save(); return; }
-    if (S.drag && S.drag.layer) { renderLayers(); save(); }
+    if (S.drag && S.drag.layer) { if (S.drag.layer.type === "character") seatChanged(S.drag.layer, S.drag.seat0); renderProps(); renderLayers(); save(); }
     if (S.drag && S.drag.size) { renderProps(); save(); }
     if (S.drag && S.drag.brush && S.drag.alt) S.erase = false;
     S.drag = null;
