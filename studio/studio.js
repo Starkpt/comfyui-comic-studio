@@ -189,9 +189,12 @@
   async function openPanel(id) {
     storePanel();
     S.loading = true; S.panelId = id; S.sel = null; S.layers = [];
+    let noLoc = false;
     const p = curPanel(), loc = p.loc && S.bank.locations.find((l) => l.id === p.loc.id && !l.asset_only) ? p.loc : null;
     try {
-      await loadLocation(loc ? loc.id : S.bank.locations.find((l) => !l.asset_only).id, loc && loc.view, loc && loc.lighting);
+      const first = S.bank.locations.find((l) => !l.asset_only) || S.bank.locations[0];
+      if (loc || first) await loadLocation(loc ? loc.id : first.id, loc && loc.view, loc && loc.lighting);
+      else noLoc = true;
       for (const saved of p.layers || []) {
         const l = { ...saved, id: saved.id || uid++ }; uid = Math.max(uid, l.id + 1); S.layers.push(l);
         if (l.type === "panel" && l.imgUrl) { const img = new Image(); img.onload = () => { l.img = img; draw(); renderLayers(); }; img.src = l.imgUrl; }
@@ -202,6 +205,7 @@
       if (pl && S.layers.some((x) => x !== pl && x.id === pl.id)) pl.id = uid++;
     } finally { S.loading = false; }
     renderProjectBar(); renderLayers(); renderProps(); draw(); setSaved("saved");
+    if (noLoc) setTimeout(() => status("No location yet: make one in Assets > Create > Location, then pick it in the Location bar."), 500);
   }
 
   const tabIds = () => { try { return JSON.parse(LS.get("tabs", "[]")) || []; } catch (e) { return []; } };

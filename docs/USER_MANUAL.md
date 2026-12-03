@@ -43,7 +43,8 @@ It runs locally on your computer inside ComfyUI and opens in the browser at **ht
    comes from Civitai, so its link opens in your browser (you need to be logged in). Downloads keep running when you
    close the window. Two small models (DWPose, Depth Anything) download themselves the first time they are used.
 4. **First run on a new ComfyUI**: when there is no `ComfyUI/user/comic_bank` folder yet, the app creates it with the
-   starter data (project defaults, option lists, the pose library with its gallery pictures). Existing files are
+   starter data (project defaults, option lists, the pose library with its gallery pictures and one location, an
+   Office, so Panel mode has a plate to start with; a bank without any location gets it too). Existing files are
    never overwritten.
 
 ### Your first panel in ten steps

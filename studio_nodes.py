@@ -9,9 +9,9 @@ from PIL import Image
 
 import folder_paths
 
-BANK_ROOT = os.path.join(folder_paths.get_user_directory(), "comic_bank")   # user/comic_bank (junction to the repo's bank/)
+BANK_ROOT = os.path.abspath(os.environ.get("COMIC_BANK") or os.path.join(folder_paths.get_user_directory(), "comic_bank"))   # user/comic_bank (junction to the repo's bank/ in the dev setup)
 
-CAT = "comic_bank/studio"
+CAT = "Comic Studio/Panel tools"
 
 
 def _layer_rgba(spec):

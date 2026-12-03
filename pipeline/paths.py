@@ -39,5 +39,13 @@ def _find_comfy():
 
 
 COMFY = _find_comfy()
-BANK_ROOT = os.path.abspath(os.environ.get("COMIC_BANK") or os.path.join(COMFY, "user", "comic_bank"))
+def _user_dir():
+    try:                                    # inside the server: ComfyUI's user directory (honours --user-directory)
+        import folder_paths
+        return folder_paths.get_user_directory()
+    except Exception:                       # command line scripts
+        return os.path.join(COMFY, "user")
+
+
+BANK_ROOT = os.path.abspath(os.environ.get("COMIC_BANK") or os.path.join(_user_dir(), "comic_bank"))
 INPUT_DIR = os.path.join(COMFY, "input")

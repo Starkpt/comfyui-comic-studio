@@ -46,6 +46,11 @@ def ensure_bank():
     if os.path.isdir(BANK_ROOT):
         for d in EMPTY_DIRS:
             os.makedirs(os.path.join(BANK_ROOT, d), exist_ok=True)
+        locs, seed_locs = os.path.join(BANK_ROOT, "locations"), os.path.join(SEED, "bank", "locations")
+        has_loc = any(os.path.isfile(os.path.join(locs, d, "location.yaml")) for d in os.listdir(locs))
+        if not has_loc and os.path.isdir(seed_locs):             # Panel mode needs at least one plate
+            n = _copy_missing(seed_locs, locs)
+            made.append(f"starter location in {locs} ({n} files)")
     for name, seeded in INPUT_DIRS.items():
         p = os.path.join(INPUT_DIR, name)
         if os.path.exists(p):

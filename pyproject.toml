@@ -1,13 +1,12 @@
 [project]
 name = "comic-studio"
 description = "Comic Studio: a comic/manga panel app inside ComfyUI (open /comic on your server). Character, location and pose bank, consistent characters on real floors, Qwen edits, new camera angles, page layout, B&W screentone and LoRA training."
-version = "0.1.0"
+version = "0.1.1"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = ["pyyaml", "scipy", "opencv-python"]
 classifiers = [
   "Operating System :: OS Independent",
-  "Environment :: GPU :: NVIDIA CUDA",
 ]
 
 # Other node packs the app needs (the registry format has no field for them; the first-run Setup check tests them and

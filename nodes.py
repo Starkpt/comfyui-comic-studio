@@ -12,8 +12,8 @@ import importlib
 from . import bank_core
 from .bank_core import Bank, BankError, split
 
-BANK_ROOT = os.path.join(folder_paths.get_user_directory(), "comic_bank")
-CAT = "comic_bank"
+BANK_ROOT = os.path.abspath(os.environ.get("COMIC_BANK") or os.path.join(folder_paths.get_user_directory(), "comic_bank"))
+CAT = "Comic Studio/Bank"
 DEFAULT, NONE, INVENTORY = "(default)", "(none)", "(inventory)"
 _core_mtime = [os.path.getmtime(bank_core.__file__)]
 
