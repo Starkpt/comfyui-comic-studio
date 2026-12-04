@@ -1,5 +1,7 @@
 """Recipes for the Comic Studio app: small requests -> ComfyUI API graphs. The app posts the graph to /prompt itself."""
 import os
+
+import numpy as np
 import re as _re
 import sys
 
@@ -787,9 +789,12 @@ def _scale_fit(b, location, view):
     return m, m["width"], m["height"], m["reference_height_m"]
 
 
-def crowd_layout(location, region, count=6, facing="mixed", style="street_casual", seed=1, view=None, groups=4, lighting=None):
+def crowd_layout(location, region, count=6, facing="mixed", style="street_casual", seed=1, view=None, groups=4, lighting=None,
+                 figures=None, looks=None):
     """Positions, poses, heights and looks for a crowd inside region = [x0, y0, x1, y1] (plate px, floor area).
-    Far to near order. Figures keep a depth-scaled distance from each other."""
+    Far to near order. Figures keep a depth-scaled distance from each other.
+    figures + looks (one person of a split crowd): [{x, y, height_m, pose, group}] and their looks are used as given
+    (sizes from the floor at y), instead of a random layout."""
     import random
     import yaml
     b = Bank(BANK_ROOT)
@@ -807,6 +812,15 @@ def crowd_layout(location, region, count=6, facing="mixed", style="street_casual
     y0 = max(y0, horizon + 8)
     body = lambda y: max(8.0, _fl.body_px(M, y))
     poses = CROWD_POSES.get(facing, CROWD_POSES["mixed"])
+    if figures:
+        out = []
+        for f in figures:
+            bp = body(float(f["y"])) * float(f.get("height_m", 1.7)) / ref
+            out.append({"x": round(float(f["x"]), 1), "y": round(float(f["y"]), 1), "body_px": round(bp, 1), "w": round(bp * 0.30, 1),
+                        "pose": f.get("pose") or "standing_front", "group": int(f.get("group", 0)),
+                        "height_m": float(f.get("height_m", 1.7)), "band": 0})
+        return {"figures": out, "looks": looks or [{"text": "1girl, adult, casual clothes"}], "width": W, "height": H,
+                "style": style, "scene": st.get("scene", ""), "region": [x0, y0, x1, y1], "note": ""}
     def on_floor(x, y, bw):
         """Feet and both sides of the footprint, plus clearance from walls, must be floor."""
         if fm is None:
@@ -882,7 +896,7 @@ def crowd_layout(location, region, count=6, facing="mixed", style="street_casual
 
 
 def crowd_layer(location, region, count=6, facing="mixed", style="street_casual", seed=1, view=None, groups=4,
-                lighting=None, prefix="comic_studio/layers/crowd"):
+                lighting=None, prefix="comic_studio/layers/crowd", figures=None, looks=None):
     """The crowd painted INTO the real plate (a scaled crop of it; noise only in the figure regions), so the floor
     perspective fixes each person's size and the light matches. Multi-person OpenPose guide at the exact spots, a
     region prompt per look group (no LoRAs), BiRefNet matting limited to the figure regions.
@@ -894,7 +908,7 @@ def crowd_layer(location, region, count=6, facing="mixed", style="street_casual"
     from creator import route_assets
     b = Bank(BANK_ROOT)
     p = b.project["prompt"]
-    lay = crowd_layout(location, region, count, facing, style, seed, view, groups, lighting)
+    lay = crowd_layout(location, region, count, facing, style, seed, view, groups, lighting, figures, looks)
     PW, PH = lay["width"], lay["height"]
     F = lay["figures"]
     if not F:
@@ -931,8 +945,7 @@ def crowd_layer(location, region, count=6, facing="mixed", style="street_casual"
     }
     for k, lk in enumerate(lay["looks"]):
         G[f"g{k}t"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["cl", 0], "text":
-                       f"{lk['gender']}, {lk['age']}, {lk['build']}, {lk['hair']}, {lk.get('color', '')} {lk['outfit']}, "
-                       "background character, simple face, full body"}}
+                       f"{look_text(lk)}, background character, simple face, full body"}}
     bands = sorted({f.get("band", 0) for f in F}, reverse=True)          # far band first
     acc = None
     for n, bd in enumerate(bands):
@@ -980,6 +993,153 @@ def crowd_layer(location, region, count=6, facing="mixed", style="street_casual"
             acc = [k("ov"), 0]
     G["out"] = {"class_type": "SaveImage", "inputs": {"images": acc, "filename_prefix": prefix}}
     return {"prompt": route_assets(G), "output_node": "out", "layout": lay}
+
+
+def look_text(lk):
+    """A crowd look as prompt text (a split crowd's person may carry its own free text)."""
+    if lk.get("text"):
+        return lk["text"]
+    return f"{lk['gender']}, {lk['age']}, {lk['build']}, {lk['hair']}, {lk.get('color', '')} {lk['outfit']}".replace("  ", " ")
+
+
+# ---------- split crowds: one layer per person (all plate-aligned RGBA, like the crowd itself) ----------
+def _person_box(f, W, H):
+    bp, w = float(f["body_px"]), float(f["w"])
+    return (max(0, int(f["x"] - w * 1.25)), max(0, int(f["y"] - bp * 1.12)), min(W, int(f["x"] + w * 1.25) + 1),
+            min(H, int(f["y"] + bp * 0.06) + 1))
+
+
+def _save_layer(im, stem):
+    import uuid
+    import folder_paths as _fp
+    sub = os.path.join("comic_studio", "layers")
+    d = os.path.join(_fp.get_output_directory(), sub)
+    os.makedirs(d, exist_ok=True)
+    fn = f"{stem}_{uuid.uuid4().hex[:10]}.png"
+    im.save(os.path.join(d, fn))
+    return {"subfolder": sub, "filename": fn}
+
+
+def _load_layer(subfolder, filename):
+    from PIL import Image as _I
+    import folder_paths as _fp
+    out = os.path.realpath(_fp.get_output_directory())
+    path = os.path.realpath(os.path.join(out, subfolder, filename))
+    if not path.startswith(out + os.sep):
+        raise ValueError("not an output file")
+    return _I.open(path).convert("RGBA")
+
+
+SPLIT_NEAR_BIAS = 0.04     # body heights: where two people overlap, the nearer (in front) one keeps more
+
+
+def _merge_slivers(owner, n, share=0.03):
+    """Detached small pieces of a person (strips of a neighbour cut off at the dividing line) go to the person whose
+    pixels border them most. In place."""
+    import cv2
+    k = np.ones((3, 3), np.uint8)
+    for i in range(n):
+        m = (owner == i).astype(np.uint8)
+        total = int(m.sum())
+        if not total:
+            continue
+        cnt, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+        if cnt <= 2:
+            continue
+        keep = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+        for c in range(1, cnt):
+            if c == keep or st[c, cv2.CC_STAT_AREA] > total * share:
+                continue
+            piece = lab == c
+            ring = cv2.dilate(piece.astype(np.uint8), k, iterations=2).astype(bool) & ~piece
+            nb = owner[ring]
+            nb = nb[(nb >= 0) & (nb != i)]
+            if len(nb):
+                owner[piece] = np.bincount(nb).argmax()
+
+
+def crowd_split(subfolder, filename, figures):
+    """Cut a rendered crowd into one picture per person. Every visible pixel goes to the person whose body line (feet
+    up to the top of the head) is closest, in body heights; the nearer person wins ties."""
+    from PIL import Image as _I
+    im = _load_layer(subfolder, filename)
+    A = np.array(im)
+    H, W = A.shape[:2]
+    owner = np.full((H, W), -1, np.int16)
+    ys, xs = np.nonzero(A[..., 3] > 0)
+    if len(xs):
+        best = np.full(len(xs), np.inf)
+        y_lo, y_hi = min(f["y"] for f in figures), max(f["y"] for f in figures)
+        for i in sorted(range(len(figures)), key=lambda i: -figures[i]["y"]):     # nearer first: wins exact ties
+            f = figures[i]
+            bp = max(1.0, float(f["body_px"]))
+            dx = np.abs(xs - f["x"]) / bp
+            dy = np.clip(np.maximum(ys - f["y"], (f["y"] - bp * 1.08) - ys), 0, None) / bp
+            near = (f["y"] - y_lo) / max(1.0, y_hi - y_lo)                  # 0 = farthest .. 1 = nearest: in front
+            d = dx + 2.0 * dy - SPLIT_NEAR_BIAS * near
+            win = d < best
+            best = np.where(win, d, best)
+            owner[ys[win], xs[win]] = i
+        _merge_slivers(owner, len(figures))
+    out = []
+    for i, f in enumerate(figures):
+        B = A.copy()
+        B[..., 3] = np.where(owner == i, A[..., 3], 0)
+        out.append(dict(_save_layer(_I.fromarray(B, "RGBA"), "crowd_person"), box=list(_person_box(f, W, H)),
+                        pixels=int((B[..., 3] > 16).sum())))
+    return {"people": out}
+
+
+def crowd_figure_move(subfolder, filename, fx, fy, k, tx, ty):
+    """One person of a split crowd moved on the floor: the picture is scaled by k (depth) around the feet (fx, fy)
+    and the feet put at (tx, ty)."""
+    import cv2
+    from PIL import Image as _I
+    A = np.array(_load_layer(subfolder, filename))
+    H, W = A.shape[:2]
+    k = float(k)
+    M = np.float32([[k, 0, float(tx) - float(fx) * k], [0, k, float(ty) - float(fy) * k]])
+    B = cv2.warpAffine(A, M, (W, H), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+    return _save_layer(_I.fromarray(B, "RGBA"), "crowd_person")
+
+
+def edit_crowd_figure(subfolder, filename, box, instruction, seed=1, steps=4):
+    """Qwen-Image-Edit on one person of a split crowd: their part of the picture is cut out (on white, scaled up), edited
+    by instruction, matted and put back in place (plate-aligned RGBA)."""
+    import json
+    from qwen_edit import edit_graph
+    from creator import route_assets
+    instruction = (instruction or "").strip().rstrip(".")
+    if not instruction:
+        raise ValueError("write what to change")
+    PW, PH = _load_layer(subfolder, filename).size
+    x0, y0, x1, y1 = [float(v) for v in box]
+    pad = (y1 - y0) * 0.06
+    x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+    bw, bh = x1 - x0, y1 - y0
+    sc = min(1024 / max(bw, bh), 4.0)
+    W, H = max(256, round(bw * sc / 16) * 16), max(256, round(bh * sc / 16) * 16)
+    crop = json.dumps({"x0": x0, "y0": y0, "s": sc, "W": PW, "H": PH})
+    G = {"src": {"class_type": "ComicStudioLayer", "inputs": {"subfolder": subfolder, "filename": filename, "background": 1.0}},
+         "pc": {"class_type": "ComicCrowdPlateCrop", "inputs": {"plate": ["src", 0], "crop_json": crop, "width": W, "height": H}}}
+    prompt = (instruction + ". Keep the same person from image 1: same face, hairstyle, body proportions and art style."
+              " Full body from head to feet, nothing cut off, plain white background.")
+    G.update(edit_graph(prompt, ["pc", 0], None, None, prefix="comic_studio/layers/edit_raw", seed=int(seed),
+                        steps=int(steps), ids="q", size=(W, H)))
+    dec = ["q32", 0]
+    del G["q33"]
+    G.update({
+        "fv": {"class_type": "ComicFreeVRAM", "inputs": {"image": dec}},
+        "rb": {"class_type": "ComicRemoveBackground", "inputs": {"image": ["fv", 0], "model": MATTING_MODEL}},
+        "un": {"class_type": "ComicCrowdUncrop", "inputs": {"image": dec, "alpha": ["rb", 1], "crop_json": crop}},
+        "out": {"class_type": "SaveImage", "inputs": {"images": ["un", 0], "filename_prefix": "comic_studio/layers/crowd_edit"}},
+    })
+    return {"prompt": route_assets(G), "output_node": "out", "instruction": prompt}
+
+
+RECIPES["crowd_split"] = crowd_split
+RECIPES["crowd_figure_move"] = crowd_figure_move
+RECIPES["edit_crowd_figure"] = edit_crowd_figure
 
 
 def crowd_styles():

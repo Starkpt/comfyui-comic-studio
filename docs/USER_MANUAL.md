@@ -340,6 +340,15 @@ The **Layers** list shows the plate (background, locked), characters, pairs, cre
 - **Render** per layer; **Render all new/changed** renders every layer that is new or whose settings changed since
   its last render (a badge "changed since render" marks them).
 - Click a layer (or the figure on the canvas) to select it; its settings appear in **Properties**.
+- **Groups**: every character, pair, creature and crowd has a **Group** row at the top of its properties: pick a group
+  or **+ New group...**. In the Layers list a group shows as a header (▾/▸ folds it) with its layers indented under
+  it; its eye and lock act on the whole group. Click the header to select the group:
+  - drag any of its members on the canvas to move them all (or **Shift**-drag a member while a single layer is
+    selected); characters resize with depth as usual;
+  - **Scale** (50–200 %) spreads or gathers the members around the group's centre; characters keep their size from
+    depth (manual-size ones resize);
+  - rename it, **Remove** a member, **Ungroup** (the layers stay), or **Delete group and its layers**.
+  Groups only organise: the drawing order still follows depth (nearer in front), whatever the group.
 
 ---
 
@@ -433,6 +442,14 @@ Press **C** and drag an area on the floor. A **crowd** layer plans background pe
 - **Render** draws the whole crowd in one pass into the real background (so light and size match), in up to three
   depth bands. If the area is too small, fewer people are placed and the layer says why (including "people here are
   about as tall as the whole picture" with a very low camera).
+- **Split into people** (a rendered crowd): every person becomes their own layer, all in a new group "People (...)",
+  in place of the crowd layer. Each person keeps the crowd's look and can then be handled on their own:
+  - drag to move them along the floor (they resize with depth); drag the group to move everyone;
+  - **Pose**, **Look** (the prompt text, editable), **Seed**, **Re-render this person** (~1 min): only this person is
+    drawn again, where they stand, in the same light;
+  - **Edit by instruction** (Qwen, ~2 min): e.g. "make the jacket red", "make him wave"; the edit is done on a close
+    crop of the person and put back in place;
+  - **Version**, **Behind objects** and **Delete** work as for characters.
 
 ---
 
@@ -689,6 +706,10 @@ Comic Studio runs large AI models on one consumer graphics card. These are the k
 
 ### Crowds, creatures, pairs
 - Crowds use generic looks (no LoRAs) and get only a light face pass; with a very low camera nobody may fit.
+- Split crowds: people who overlap are divided along a straight line between them, so a strip of one person's
+  clothes can end up on the neighbour (re-render or edit either one to clean it up). The person's name and Look come
+  from the planned look, which the render does not always follow (e.g. hair length). Make Panel gives each person
+  their own light face pass, so many split people make it a little slower.
 - Creatures get no face pass; a rider's size relative to the creature is decided by the AI.
 - Pair poses are a fixed list; two characters touching outside those poses need Compose.
 

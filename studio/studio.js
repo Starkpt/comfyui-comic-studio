@@ -368,7 +368,7 @@
     const W = S.scale.width, H = S.scale.height;
     if (shot === "full") return null;
     const ar = aspect === "plate" || !aspect ? W / H : (([a, b]) => a / b)(aspect.split(":").map(Number));
-    const sel = S.layers.find((x) => x.id === S.lastFig && x.visible && (x.type === "character" || x.type === "pair"));   // last selected character
+    const sel = S.layers.find((x) => x.id === S.lastFig && shown(x) && (x.type === "character" || x.type === "pair"));   // last selected character
     const b = sel ? charBox(sel) : null, f0 = (S.scale.focal || [])[0];
     let h = shot === "wide" ? H : b ? b.h * { medium: 0.62, close: 0.34, xclose: 0.17 }[shot] : H * { medium: 0.6, close: 0.35, xclose: 0.2 }[shot];
     let w = h * ar;
@@ -579,6 +579,43 @@
     });
   }
 
+  // ---------- layer groups: a "group" layer (name, visible, locked, open) that figure layers point to with l.group.
+  // Groups organise only: the drawing order stays plate, crowds, characters by depth, panels.
+  const groupOf = (l) => (l && l.group ? S.layers.find((g) => g.id === l.group && g.type === "group") || null : null);
+  const membersOf = (g) => S.layers.filter((l) => l.group === g.id && l.type !== "group");
+  const shown = (l) => !!l.visible && !(groupOf(l) && !groupOf(l).visible);
+  const lockedOf = (l) => !!l.locked || !!(groupOf(l) && groupOf(l).locked);
+  function newGroup(name) {
+    const g = { id: uid++, type: "group", name: name || `Group ${S.layers.filter((x) => x.type === "group").length + 1}`, visible: true, locked: false, open: true };
+    S.layers.push(g); return g;
+  }
+  function groupBase(g) { return membersOf(g).map((m) => m.single ? { m, f0: { ...m.figures[0] }, x: m.figures[0].x, y: m.figures[0].y }
+    : { m, x: m.x, y: m.y, h: m.h, region: m.region ? m.region.slice() : null }); }
+  function placePerson(b, x, y) {               // a split crowd's person at feet (x, y), size from the floor depth
+    const bp = b.f0.body_px * bodyPx(y) / bodyPx(b.f0.y);
+    b.m.figures = [{ ...b.f0, x, y, body_px: bp, w: bp * 0.3 }]; b.m.region = personRect(b.m);
+  }
+  function groupCenter(base) {                  // feet centre of the members (crowds: bottom centre of their area)
+    const pts = base.map((b) => b.region && !b.f0 ? [(b.region[0] + b.region[2]) / 2, b.region[3]] : [b.x, b.y]);
+    return pts.length ? [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length] : [0, 0];
+  }
+  function groupMove(base, dx, dy) {
+    const top = S.scale.horizon_y !== null ? S.scale.horizon_y + 10 : -1e9;
+    for (const b of base) {
+      if (b.f0) { placePerson(b, b.x + dx, Math.min(S.scale.height, Math.max(top, b.y + dy))); continue; }
+      if (b.region) b.m.region = [b.region[0] + dx, b.region[1] + dy, b.region[2] + dx, b.region[3] + dy];
+      else { b.m.x = b.x + dx; b.m.y = Math.min(S.scale.height, Math.max(top, b.y + dy)); b.m.seat = null; b.m.wall = null; }
+    }
+  }
+  function groupScale(base, k) {                // spacing around the group's centre; manual-size figures also resize
+    const [cx, cy] = groupCenter(base), top = S.scale.horizon_y !== null ? S.scale.horizon_y + 10 : -1e9;
+    for (const b of base) {
+      if (b.f0) { placePerson(b, cx + (b.x - cx) * k, Math.min(S.scale.height, Math.max(top, cy + (b.y - cy) * k))); continue; }
+      if (b.region) { const r = b.region; b.m.region = [cx + (r[0] - cx) * k, cy + (r[1] - cy) * k, cx + (r[2] - cx) * k, cy + (r[3] - cy) * k]; continue; }
+      b.m.x = cx + (b.x - cx) * k; b.m.y = Math.min(S.scale.height, Math.max(top, cy + (b.y - cy) * k)); b.m.seat = null; b.m.wall = null;
+      if (!b.m.autoScale && b.h) b.m.h = b.h * k;
+    }
+  }
   function orderedLayers() {           // drawing order (bottom first); characters by depth when autoDepth is on
     const plate = S.layers.filter((l) => l.type === "plate");
     const panels = S.layers.filter((l) => l.type === "panel");
@@ -594,8 +631,25 @@
   function renderLayers() {
     if (S.mode === "page" && window.CSPages) return window.CSPages.renderLayers();
     const list = orderedLayers().slice().reverse();   // top of the list = front
-    $("layers").innerHTML = list.map((l) => `
-      <div class="layer ${S.sel === l.id ? "sel" : ""}" data-id="${l.id}">
+    const rows = [], done = new Set();             // a group's header + members sit where its frontmost member is
+    const groups = S.layers.filter((x) => x.type === "group");
+    groups.filter((g) => !membersOf(g).length).forEach((g) => rows.push(g));
+    for (const l of list) {
+      const g = groupOf(l);
+      if (!g) { rows.push(l); continue; }
+      if (done.has(g.id)) continue;
+      done.add(g.id); rows.push(g);
+      if (g.open) list.filter((x) => x.group === g.id).forEach((x) => rows.push(x));
+    }
+    const groupRow = (g) => `
+      <div class="layer group ${S.sel === g.id ? "sel" : ""}" data-id="${g.id}">
+        <span class="fold" data-act="fold" title="${g.open ? "Fold" : "Unfold"}">${g.open ? "&#x25BE;" : "&#x25B8;"}</span>
+        <span class="eye ${g.visible ? "" : "off"}" data-act="eye" title="Show / hide the whole group">${EYE}</span>
+        <span class="lock ${g.locked ? "on" : ""}" data-act="lock" title="Lock / unlock the whole group">${g.locked ? LOCK : UNLOCK}</span>
+        <span class="name" title="${esc(g.name)}"><b>${esc(g.name)}</b> <i class="gcount">${membersOf(g).length}</i></span>
+      </div>`;
+    $("layers").innerHTML = rows.map((l) => l.type === "group" ? groupRow(l) : `
+      <div class="layer ${S.sel === l.id ? "sel" : ""} ${groupOf(l) ? "member" : ""}" data-id="${l.id}">
         <span class="eye ${l.visible ? "" : "off"}" data-act="eye" title="Show / hide">${EYE}</span>
         <span class="lock ${l.locked ? "on" : ""}" ${l.type === "plate" ? 'title="The plate is always locked"' : 'data-act="lock" title="Lock / unlock (a locked layer cannot be dragged)"'}>${l.locked ? LOCK : UNLOCK}</span>
         <span class="thumb" style="background:${thumbOf(l)}"></span>
@@ -606,6 +660,7 @@
     $("layers").querySelectorAll(".layer").forEach((el) => el.onclick = (e) => {
       const l = S.layers.find((x) => x.id === +el.dataset.id), act = (e.target.closest("[data-act]") || {}).dataset;
       if (act && act.act === "render") { renderLayer(l); return; }
+      if (act && act.act === "fold") { l.open = !l.open; save(); renderLayers(); return; }
       if (act && act.act === "eye") { l.visible = !l.visible; save(); }
       else if (act && act.act === "lock") { l.locked = !l.locked; save(); }
       else S.sel = l.id;
@@ -652,6 +707,8 @@
       if (!txt) { hint("Write what to change first."); return; }
       const q = new URLSearchParams(l.imgUrl.split("?")[1] || "");
       const [rk, rid] = (l.editRef || "").split("/");
+      if (l.single) return renderLayer(l, { edit: txt, recipe: ["edit_crowd_figure", { subfolder: q.get("subfolder"), filename: q.get("filename"),
+        box: personRect(l), instruction: txt, seed: Math.floor(Math.random() * 1e9) }] });
       renderLayer(l, { edit: txt, recipe: ["edit_layer", { subfolder: q.get("subfolder"), filename: q.get("filename"), instruction: txt,
         seed: Math.floor(Math.random() * 1e9), ref_kind: rk || "", ref_id: rid || "" }] });
     };
@@ -1048,8 +1105,56 @@
     $("pDel").onclick = () => deleteSel();
   }
   function renderProps() {
+    renderPropsInner();
+    if (S.mode === "page") return;
+    const l = S.layers.find((x) => x.id === S.sel);
+    if (l && l.type === "group") return groupProps(l);
+    if (!l || !isFigure(l) || !$("props")) return;
+    const gs = S.layers.filter((x) => x.type === "group");
+    const row = document.createElement("div"); row.className = "row";
+    row.innerHTML = `<span>Group</span><select id="pGroup"><option value="">none</option>${gs.map((g) =>
+      `<option value="${g.id}" ${l.group === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}<option value="new">+ New group...</option></select>`;
+    $("props").prepend(row);
+    $("pGroup").onchange = (e) => {
+      if (e.target.value === "new") {
+        const name = prompt("Name of the new group:", `Group ${gs.length + 1}`);
+        if (!name) { renderProps(); return; }
+        l.group = newGroup(name.trim()).id;
+      } else if (e.target.value) l.group = +e.target.value; else delete l.group;
+      renderLayers(); renderProps(); draw(); save();
+    };
+  }
+  function groupProps(g) {
+    const ms = membersOf(g);
+    $("props").innerHTML = `
+      <div class="row"><span>Group</span><input id="gName" value="${esc(g.name)}"></div>
+      <div class="kv">${ms.length} layer${ms.length === 1 ? "" : "s"}${g.visible ? "" : " &middot; hidden"}${g.locked ? " &middot; locked" : ""}</div>
+      ${ms.map((m) => `<div class="row"><span class="gm" data-id="${m.id}" style="cursor:pointer;text-decoration:underline">${esc(m.name)}</span>
+        <button class="gOut" data-id="${m.id}" title="Take it out of the group (the layer stays)">Remove</button></div>`).join("")}
+      <div class="row"><span>Scale</span><span><input type="range" id="gScale" min="0.5" max="2" step="0.01" value="1" ${g.locked || !ms.length ? "disabled" : ""}> <b id="gScaleV">100%</b></span></div>
+      <div class="btns"><button id="gUngroup">Ungroup</button><button class="danger" id="gDelAll" ${ms.length ? "" : "disabled"}>Delete group and its layers</button></div>
+      <p class="note">Drag any member on the canvas to move the whole group (or Shift-drag a member when a single layer is
+        selected). Scale changes the spacing around the group's centre; characters keep their size from depth (manual-size
+        ones resize). The eye and lock in the Layers list act on the whole group. Drawing order still follows depth.</p>`;
+    $("gName").onchange = (e) => { g.name = e.target.value.trim() || g.name; renderLayers(); save(); };
+    document.querySelectorAll(".gm").forEach((el) => (el.onclick = () => { S.sel = +el.dataset.id; renderLayers(); renderProps(); draw(); }));
+    document.querySelectorAll(".gOut").forEach((b) => (b.onclick = () => {
+      const m = S.layers.find((x) => x.id === +b.dataset.id); if (m) delete m.group; renderLayers(); renderProps(); draw(); save(); }));
+    let base = null;
+    $("gScale").oninput = (e) => { base = base || groupBase(g); groupScale(base, +e.target.value); $("gScaleV").textContent = Math.round(e.target.value * 100) + "%"; draw(); };
+    $("gScale").onchange = () => { if (base) base.forEach((b) => b.m.type === "crowd" && (b.m.single ? bakeMove(b.m) : crowdPreview(b.m))); base = null; renderProps(); renderLayers(); draw(); save(); };
+    $("gUngroup").onclick = () => { ms.forEach((m) => delete m.group); S.layers = S.layers.filter((x) => x !== g); S.sel = null; renderLayers(); renderProps(); draw(); save(); };
+    $("gDelAll").onclick = () => {
+      if (!confirm(`Delete the group "${g.name}" and its ${ms.length} layer${ms.length === 1 ? "" : "s"}?`)) return;
+      const gone = new Set([g.id, ...ms.map((m) => m.id)]);
+      ms.filter((m) => m.type === "pair").forEach((m) => { unpair(m); });
+      S.layers = S.layers.filter((x) => !gone.has(x.id)); S.sel = null; renderLayers(); renderProps(); draw(); save();
+    };
+  }
+  function renderPropsInner() {
     if (S.mode === "page" && window.CSPages) return window.CSPages.renderProps();
     const l = S.layers.find((x) => x.id === S.sel);
+    if (l && l.type === "group") return;
     if (l && (l.type === "character" || l.type === "pair")) S.lastFig = l.id;
     if (!l) { $("props").innerHTML = `<p class="note">Select a layer.</p>`; return; }
     if (l.type === "panel") {
@@ -1401,7 +1506,7 @@
 
   function sizeHandleAt(l) { const b = charBox(l), [x, y] = toScreen(b.x + b.w / 2, b.y); return [x, y - 3]; }
   function drawSizeHandle(l) {
-    if (l.locked || l.type !== "character") return;
+    if (lockedOf(l) || l.type !== "character") return;
     const [hx, hy] = sizeHandleAt(l);
     ctx.save(); ctx.fillStyle = "#fff"; ctx.strokeStyle = "#4a9eff"; ctx.lineWidth = 1.5;
     ctx.fillRect(hx - 5, hy - 5, 10, 10); ctx.strokeRect(hx - 5, hy - 5, 10, 10); ctx.restore();
@@ -1742,7 +1847,7 @@
       mg.fillStyle = "#333"; mg.fillRect(0, 0, w, h);
       if (S.plate) mg.drawImage(S.plate, 0, 0, w, h);
       for (const l of orderedLayers()) {
-        if (!l.visible || l.type === "plate") continue;
+        if (!shown(l) || l.type === "plate") continue;
         if (l.type === "panel") { if (l.img) { const pr = panelRect(l); mg.drawImage(l.img, pr.x * k, pr.y * k, pr.w * k, pr.h * k); } continue; }
         if (l.type === "crowd") {
           if (l.img) { mg.drawImage(l.img, 0, 0, w, h); continue; }
@@ -1783,10 +1888,11 @@
     const [ox, oy] = toScreen(0, 0), W = S.scale.width * S.view.z, H = S.scale.height * S.view.z;
     ctx.fillStyle = "#000"; ctx.fillRect(ox, oy, W, H);
     for (const l of orderedLayers()) {
-      if (!l.visible) continue;
+      if (!shown(l)) continue;
       if (l.type === "plate" && S.plate) ctx.drawImage(S.plate, ox, oy, W, H);
-      if (l.type === "character" || l.type === "pair") { drawFigure(l, l.id === S.sel); drawOccluders(l, figRects(l)); }
-      if (l.type === "crowd") { drawCrowd(l, l.id === S.sel, ox, oy, W, H); if (!(S.drag && S.drag.layer === l)) drawOccluders(l, figRects(l)); }
+      const on = l.id === S.sel || (l.group && l.group === S.sel);      // a selected group highlights its members
+      if (l.type === "character" || l.type === "pair") { drawFigure(l, on); drawOccluders(l, figRects(l)); }
+      if (l.type === "crowd") { drawCrowd(l, on, ox, oy, W, H); if (!(S.drag && S.drag.layer === l)) drawOccluders(l, figRects(l)); }
       if (l.type === "panel" && l.img) {
         const pr = panelRect(l), [px0, py0] = toScreen(pr.x, pr.y), pw = pr.w * S.view.z, ph = pr.h * S.view.z;
         ctx.drawImage(l.img, px0, py0, pw, ph);
@@ -1912,7 +2018,7 @@
   }
 
   // ---------- pairs (two characters drawn together) ----------
-  const partners = (l) => S.layers.filter((x) => x.type === "character" && x.id !== l.id && x.visible && x.charId !== l.charId);
+  const partners = (l) => S.layers.filter((x) => x.type === "character" && x.id !== l.id && shown(x) && x.charId !== l.charId);
   function pairUi(l) {
     const ps = partners(l);
     if (!ps.length || !S.pairTypes.length) return "";
@@ -1997,8 +2103,11 @@
 
   // ---------- crowd (generic background people in a floor area) ----------
   const crowdBody = (l) => ({ location: S.loc.id, view: S.loc.view, lighting: S.loc.lighting, region: l.region.map((v) => Math.round(v)), count: l.count,
-    style: l.style, facing: l.facing, groups: l.groups, seed: l.seed });
+    style: l.style, facing: l.facing, groups: l.groups, seed: l.seed,
+    ...(l.single ? { figures: [{ x: l.figures[0].x, y: l.figures[0].y, height_m: l.figures[0].height_m || 1.7, pose: l.pose, group: 0 }],
+      looks: [{ text: lookText(l.look) }] } : {}) });
   async function crowdPreview(l) {
+    if (l.single) return;                      // one person of a split crowd: no layout to plan
     const key = JSON.stringify(crowdBody(l));
     if (l._pkey === key) return; l._pkey = key;
     try {
@@ -2021,6 +2130,13 @@
   }
   function drawCrowd(l, sel, ox, oy, W, H) {
     const z = S.view.z;
+    if (l.single) {
+      const f = l.figures[0], b = l.baked || { x: f.x, y: f.y, bp: f.body_px }, k = f.body_px / b.bp;
+      if (l.img) ctx.drawImage(l.img, ox + (f.x - b.x * k) * z, oy + (f.y - b.y * k) * z, W * k, H * k);
+      if (sel) { const r = personRect(l), [ax, ay] = toScreen(r[0], r[1]);
+        ctx.strokeStyle = "#4a9eff"; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]); ctx.strokeRect(ax, ay, (r[2] - r[0]) * z, (r[3] - r[1]) * z); ctx.setLineDash([]); }
+      return;
+    }
     if (l.img && !(sel && S.drag && S.drag.layer === l)) ctx.drawImage(l.img, ox, oy, W, H);
     else if (l.preview) {                                  // placeholder: grey figures at the planned spots
       ctx.save(); ctx.globalAlpha = 0.7; ctx.fillStyle = "#8a8f98"; ctx.strokeStyle = "rgba(0,0,0,.6)";
@@ -2042,8 +2158,96 @@
       ctx.fillStyle = "#fff"; ctx.fillText(t, ax + 5, ay + (l.region[3] - l.region[1]) * z + 14);
     }
   }
-  const inCrowd = (l, px, py) => px >= l.region[0] && px <= l.region[2] && py >= l.region[1] - 0.6 * bodyPx(l.region[1]) && py <= l.region[3];
+  const personRect = (l) => { const f = l.figures[0]; return [f.x - f.w * 1.25, f.y - f.body_px * 1.12, f.x + f.w * 1.25, f.y + f.body_px * 0.06]; };
+  const inCrowd = (l, px, py) => l.single ? (([a, b, c, d]) => px >= a && px <= c && py >= b && py <= d)(personRect(l)) : px >= l.region[0] && px <= l.region[2] && py >= l.region[1] - 0.6 * bodyPx(l.region[1]) && py <= l.region[3];
+  // ---------- split crowd: one layer per person, in a group ----------
+  const lookText = (lk) => !lk ? "" : lk.text || [lk.gender, lk.age, lk.build, lk.hair, `${lk.color || ""} ${lk.outfit || ""}`.trim()].filter(Boolean).join(", ");
+  const lookShort = (lk) => !lk ? "person" : lk.text ? lk.text.split(",").slice(0, 2).join(",") : `${(lk.gender || "").replace(/^1/, "")}, ${lk.outfit || ""}`;
+  async function splitCrowd(l) {
+    if (!l.img || !l.imgUrl || !(l.figures || []).length) return;
+    const rs = l.renderedSpec || specOf(l);
+    status("Splitting the crowd into people...");
+    try {
+      const lay = await postJson("/comic/api/recipe/crowd_layout", { location: S.loc.id, view: S.loc.view, lighting: S.loc.lighting,
+        region: rs.region, count: rs.count, style: rs.style, facing: rs.facing, groups: rs.groups, seed: rs.seed });
+      const q = new URLSearchParams(l.imgUrl.split("?")[1] || "");
+      const r = await postJson("/comic/api/recipe/crowd_split", { subfolder: q.get("subfolder"), filename: q.get("filename"), figures: l.figures });
+      if (r.error) throw new Error(r.error);
+      const g = newGroup(l.name.replace(/^Crowd/, "People"));
+      const made = [];
+      l.figures.forEach((f, i) => {
+        const pp = r.people[i]; if (!pp || pp.pixels < 30) return;
+        const look = (lay.looks || [])[f.group] || null;
+        const nl = { id: uid++, type: "crowd", single: true, name: `Person ${made.length + 1} (${lookShort(look)})`, count: 1, style: l.style,
+          facing: l.facing, groups: 1, seed: (l.seed + 7919 * (i + 1)) % 1e9, pose: f.pose, look: look ? { ...look } : { text: "adult, casual clothes" },
+          figures: [{ ...f, group: 0 }], baked: { x: f.x, y: f.y, bp: f.body_px }, visible: true, locked: false, group: g.id,
+          ...(l.occlude === false ? { occlude: false } : {}) };
+        nl.region = personRect(nl);
+        nl.renderedSpec = specOf(nl);
+        const url = `/view?filename=${encodeURIComponent(pp.filename)}&subfolder=${encodeURIComponent(pp.subfolder)}&type=output`;
+        nl.history = [{ imgUrl: url, spec: nl.renderedSpec, t: Date.now(), n: 1, figures: nl.figures }];
+        made.push([nl, url]);
+      });
+      await Promise.all(made.map(([nl, url]) => loadLayerImage(nl, url).catch((e) => (nl.err = e.message))));
+      made.forEach(([nl]) => S.layers.push(nl));
+      S.layers = S.layers.filter((x) => x !== l); S.sel = g.id;
+      status(`Split into ${made.length} people (group "${g.name}"). Click one to edit it; drag the group to move them all.`);
+    } catch (e) { status("Split failed: " + e.message); }
+    renderLayers(); renderProps(); draw(); save();
+  }
+  async function bakeMove(l) {                 // a moved person: scale + shift its picture on the server
+    const f = l.figures[0], b = l.baked;
+    if (!b || !l.imgUrl || (Math.abs(f.x - b.x) < 0.5 && Math.abs(f.y - b.y) < 0.5)) return;
+    const q = new URLSearchParams(l.imgUrl.split("?")[1] || "");
+    try {
+      const r = await postJson("/comic/api/recipe/crowd_figure_move", { subfolder: q.get("subfolder"), filename: q.get("filename"),
+        fx: b.x, fy: b.y, k: f.body_px / b.bp, tx: f.x, ty: f.y });
+      if (r.error) throw new Error(r.error);
+      const old = l.imgUrl, url = `/view?filename=${encodeURIComponent(r.filename)}&subfolder=${encodeURIComponent(r.subfolder)}&type=output`;
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("the moved picture did not load")); i.src = url; });
+      l.img = img; l.imgUrl = url; l.baked = { x: f.x, y: f.y, bp: f.body_px };
+      (l.history || []).forEach((h) => { if (h.imgUrl === old) { h.imgUrl = url; h.figures = l.figures; } });
+      renderLayers(); draw(); save();
+    } catch (e) { l.err = e.message; status("Moving the person failed: " + e.message); renderProps(); }
+  }
+  const PERSON_POSES = ["standing_front", "standing_three_quarter", "standing_three_quarter_right", "standing_side", "standing_side_right",
+    "standing_back", "walking", "walking_right", "walking_away", "hands_in_pockets", "arms_crossed", "hands_on_hips", "waving", "sitting"];
+  function renderPersonProps(l) {
+    const poses = [...new Set([...PERSON_POSES, ...(S.bank.poses || [])])];
+    $("props").innerHTML = `
+      <div class="row"><span>Name</span><input id="cpName" value="${esc(l.name)}"></div>
+      <div class="row"><span>Pose</span><select id="cpPose">${poses.map((p) => `<option ${p === l.pose ? "selected" : ""}>${p}</option>`).join("")}</select></div>
+      <div class="row"><span>Look</span><textarea id="cpLook" rows="3" style="width:100%">${esc(lookText(l.look))}</textarea></div>
+      ${versionUi(l, (h) => h.spec.edit ? "edit: " + esc(h.spec.edit.slice(0, 40)) : `seed ${h.spec.seed}, ${h.spec.pose || ""}`)}
+      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
+        <button id="pDice" title="A new look with the same description">&#x1F3B2;</button></span></div>
+      ${objOn() ? `<div class="row"><span>Behind objects</span><label class="chk"><input type="checkbox" id="cpOcc" ${l.occlude === false ? "" : "checked"}>
+        hidden by nearer objects</label></div>` : ""}
+      <div class="btns"><button class="primary" id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : "Re-render this person"}</button>
+        <button class="danger" id="pDel">Delete</button></div>
+      <div class="kv" id="pJob">${jobText(l)}</div>
+      <p class="note">One person of a split crowd (no LoRA). Drag to move them; the size follows the floor depth. Re-render
+        draws only this person again where they stand (pose, look, seed; ~1 min).</p>
+      ${editUi(l)}`;
+    const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
+    $("cpName").onchange = upd((t) => (l.name = t.value.trim() || l.name));
+    $("cpPose").onchange = upd((t) => (l.pose = t.value));
+    $("cpLook").onchange = upd((t) => (l.look = { text: t.value.trim() }));
+    $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
+    $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
+    if ($("cpOcc")) $("cpOcc").onchange = upd((t) => (l.occlude = t.checked));
+    $("pRender").onclick = () => renderLayer(l);
+    $("pDel").onclick = () => deleteSel();
+    wireVersionUi(l, async (h) => {
+      await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
+      l.renderedSpec = h.spec; if (h.figures) { l.figures = h.figures; const f = l.figures[0]; l.baked = { x: f.x, y: f.y, bp: f.body_px }; l.region = personRect(l); }
+      l.pose = h.spec.pose || l.pose; l.seed = h.spec.seed; if (h.spec.look) l.look = { text: h.spec.look };
+      renderProps(); renderLayers(); draw(); save();
+    });
+    wireEditUi(l);
+  }
   function renderCrowdProps(l) {
+    if (l.single) return renderPersonProps(l);
     const O = S.crowdOpts;
     $("props").innerHTML = `
       <div class="row"><span>Crowd</span><b>${Math.round(l.region[2] - l.region[0])} x ${Math.round(l.region[3] - l.region[1])} px floor area</b></div>
@@ -2056,6 +2260,7 @@
       <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
         <button id="pDice" title="New layout and looks">&#x1F3B2;</button></span></div>
       <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render crowd"}</button>
+        ${l.img && !stale(l) && (l.figures || []).length > 1 ? `<button id="cSplit" title="One layer per person, in a group: select, move, re-render or edit each person">Split into people</button>` : ""}
         <button class="danger" id="pDel">Delete</button></div>
       <div class="kv" id="pJob">${jobText(l)}</div>
       ${l.note ? `<div class="kv" style="color:#e0a040">${l.note}</div>` : ""}
@@ -2069,6 +2274,7 @@
     $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
     $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
     $("pRender").onclick = () => renderLayer(l);
+    if ($("cSplit")) $("cSplit").onclick = () => splitCrowd(l);
     $("pDel").onclick = () => deleteSel();
     wireVersionUi(l, async (h) => {
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
@@ -2126,7 +2332,8 @@
   }
 
   // ---------- rendering (M2) ----------
-  const specOf = (l) => l.type === "crowd" ? { region: l.region.map((v) => Math.round(v)), count: l.count, style: l.style,
+  const specOf = (l) => l.type === "crowd" && l.single ? { single: true, pose: l.pose, look: lookText(l.look), seed: l.seed }
+    : l.type === "crowd" ? { region: l.region.map((v) => Math.round(v)), count: l.count, style: l.style,
       facing: l.facing, groups: l.groups, seed: l.seed }
     : l.type === "pair" ? { pair: l.pair, a: l.a, b: l.b, seed: l.seed }
     : { outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face, seed: l.seed, tags: l.tags || "",
@@ -2210,7 +2417,8 @@
         const url = `/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder)}&type=${im.type}`;
         await loadLayerImage(l, url);
         l.renderedSpec = spec;
-        if (l.type === "crowd") l.figures = recipe.layout.figures;
+        if (l.type === "crowd" && recipe.layout) l.figures = recipe.layout.figures;
+        if (l.single) { const f = l.figures[0]; l.baked = { x: f.x, y: f.y, bp: f.body_px }; l.region = personRect(l); }
         if (opt && opt.edit) l.renderedSpec = { ...spec, edit: opt.edit };
         if (opt && opt.after) opt.after(l, oldBox, oldH);
         addVersion(l, { imgUrl: url, spec: l.renderedSpec, t: Date.now(), ...(l.figures && l.type === "crowd" ? { figures: l.figures } : {}) });
@@ -2254,7 +2462,7 @@
   }
 
   const isFigure = (l) => l.type === "character" || l.type === "pair" || l.type === "crowd";
-  const needsRender = (l) => isFigure(l) && l.visible && !l.job && (!l.img || stale(l));
+  const needsRender = (l) => isFigure(l) && shown(l) && !l.job && (!l.img || stale(l));
   function renderAll() {
     const todo = S.layers.filter(needsRender);
     if (!todo.length) { status("Everything is rendered and up to date."); return 0; }
@@ -2273,7 +2481,7 @@ Cancel = render them first (Render all)`)) {
       renderAll(); return;
     }
     if (S.layers.some((l) => l.job)) { status("Wait for the running renders to finish, then Make Panel."); return; }
-    const chars = orderedLayers().filter((l) => isFigure(l) && l.visible);
+    const chars = orderedLayers().filter((l) => isFigure(l) && shown(l));
     const ready = chars.filter((l) => l.img && l.imgUrl && (l.type !== "crowd" || l.figures));
     if (!ready.length) { status("Render at least one character first."); return; }
     const skipped = chars.length - ready.length;
@@ -2381,9 +2589,9 @@ Cancel = render them first (Render all)`)) {
 
   // ---------- interaction ----------
   function hit(px, py) {
-    const list = orderedLayers().filter((l) => (l.type === "character" || l.type === "pair") && l.visible).reverse();
+    const list = orderedLayers().filter((l) => (l.type === "character" || l.type === "pair") && shown(l)).reverse();
     return list.find((l) => { const b = charBox(l); return px >= b.x && px <= b.x + b.w && py >= b.y - 6 && py <= b.y + b.h + 4; })
-      || S.layers.filter((l) => l.type === "crowd" && l.visible).reverse().find((l) => inCrowd(l, px, py));
+      || S.layers.filter((l) => l.type === "crowd" && shown(l)).reverse().find((l) => inCrowd(l, px, py));
   }
   function setTool(t) {
     S.tool = t;
@@ -2403,6 +2611,7 @@ Cancel = render them first (Render all)`)) {
     const l = S.layers.find((x) => x.id === S.sel);
     if (!l || l.type === "plate") return;
     if (l.type === "pair") return unpair(l);
+    if (l.type === "group") { membersOf(l).forEach((m) => delete m.group); }
     S.layers = S.layers.filter((x) => x.id !== l.id); S.sel = null;
     renderLayers(); renderProps(); draw(); save();
   }
@@ -2457,16 +2666,22 @@ Cancel = render them first (Render all)`)) {
     }
     const panelOn = S.layers.some((x) => x.type === "panel" && x.visible);
     const sl = S.layers.find((x) => x.id === S.sel);
-    if (!panelOn && sl && sl.type === "character" && !sl.locked && sl.visible !== false) {     // size handle on the head
+    if (!panelOn && sl && sl.type === "character" && !lockedOf(sl) && shown(sl)) {     // size handle on the head
       const [hx, hy] = sizeHandleAt(sl);
       if (Math.abs(sx - hx) < 8 && Math.abs(sy - hy) < 8) { S.drag = { size: sl }; return; }
     }
     const l = panelOn ? null : hit(px, py);
+    const gsel = l && (sl && sl.type === "group" && l.group === sl.id ? sl : e.shiftKey ? groupOf(l) : null);
+    if (gsel) {                                             // move the whole group
+      S.sel = gsel.id;
+      if (!gsel.locked) S.drag = { grp: gsel, px, py, base: groupBase(gsel) };
+      renderLayers(); renderProps(); draw(); return;
+    }
     if (panelOn && S.tool === "move") hint("A panel layer is visible: hide it (eye icon) to edit the layout.");
     S.sel = l ? l.id : (S.layers.find((x) => x.type === "plate") || {}).id;
     if (!l && !panelOn && $("showObjects").checked) { const ob = objAt(px, py); S.objPick = ob ? ob.id : null;
       if (ob) status(`${ob.label}, ${ob.dist_m} m away${ob.hidden ? " (switched off)" : ""}`); }
-    if (l && !l.locked) S.drag = l.type === "crowd" ? { layer: l, crowd: true, px, py, r0: l.region.slice() }
+    if (l && !lockedOf(l)) S.drag = l.type === "crowd" ? { layer: l, crowd: true, px, py, r0: l.region.slice(), f0: l.single ? { ...l.figures[0] } : null }
       : { layer: l, dx: px - l.x, dy: py - l.y, seat0: l.seat || null, x0: l.x, y0: l.y };
     renderLayers(); renderProps(); draw();
   });
@@ -2485,11 +2700,18 @@ Cancel = render them first (Render all)`)) {
       : Math.max(S.scale.height * 0.02, Math.min(S.scale.height * 0.85, S.mouse[1])));
     else if (d && d.crop) { d.crop.x = Math.round(Math.max(0, Math.min(S.scale.width - d.crop.w, S.mouse[0] - d.dx)));
       d.crop.y = Math.round(Math.max(0, Math.min(S.scale.height - d.crop.h, S.mouse[1] - d.dy))); }
+    else if (d && d.crowd && d.layer.single) {
+      const f0 = d.f0, hz = S.scale.horizon_y !== null ? S.scale.horizon_y + 10 : 0;
+      const ny = Math.max(hz, Math.min(S.scale.height, f0.y + S.mouse[1] - d.py)), bp = f0.body_px * bodyPx(ny) / bodyPx(f0.y);
+      d.layer.figures = [{ ...f0, x: f0.x + S.mouse[0] - d.px, y: ny, body_px: bp, w: bp * 0.3 }];
+      d.layer.region = personRect(d.layer);
+    }
     else if (d && d.crowd) {
       const hz = S.scale.horizon_y !== null ? S.scale.horizon_y + 10 : 0;
       const ddx = S.mouse[0] - d.px, ddy = Math.max(hz - d.r0[1], Math.min(S.scale.height - d.r0[3], S.mouse[1] - d.py));
       d.layer.region = [d.r0[0] + ddx, d.r0[1] + ddy, d.r0[2] + ddx, d.r0[3] + ddy];
     }
+    else if (d && d.grp) { groupMove(d.base, S.mouse[0] - d.px, S.mouse[1] - d.py); }
     else if (d && d.size) { d.size.autoScale = false; d.size.h = Math.max(8, d.size.y - S.mouse[1]); renderProps(); }
     else if (d && d.layer) {
       let ny = S.mouse[1] - d.dy;
@@ -2512,9 +2734,10 @@ Cancel = render them first (Render all)`)) {
   window.addEventListener("mouseup", () => {
     if (S.drag && S.drag.page && S.mode === "page" && window.CSPages) { S.drag = null; return window.CSPages.mouseup(); }
     if (S.drag && S.drag.crowdNew) { const c = S.drag.crowdNew; S.drag = null; newCrowd(c.x0, c.y0, c.x1, c.y1); setTool("move"); return; }
-    if (S.drag && S.drag.crowd) { crowdPreview(S.drag.layer); renderProps(); }
+    if (S.drag && S.drag.crowd) { if (S.drag.layer.single) bakeMove(S.drag.layer); else crowdPreview(S.drag.layer); renderProps(); }
     if (S.drag && S.drag.hz) { const y = S.scale.horizon_y; S.drag = null; S.hzBase = null; saveHorizon(y); return; }
     if (S.drag && S.drag.crop) { S.drag = null; renderProps(); save(); return; }
+    if (S.drag && S.drag.grp) { membersOf(S.drag.grp).filter((m) => m.type === "crowd").forEach((m) => (m.single ? bakeMove(m) : crowdPreview(m))); renderProps(); renderLayers(); save(); }
     if (S.drag && S.drag.layer) { if (S.drag.layer.type === "character") seatChanged(S.drag.layer, S.drag.seat0); renderProps(); renderLayers(); save(); }
     if (S.drag && S.drag.size) { renderProps(); save(); }
     if (S.drag && S.drag.brush && S.drag.alt) S.erase = false;
