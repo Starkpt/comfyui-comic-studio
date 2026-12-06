@@ -1,4 +1,4 @@
-:root {
+:root { --sb-tog: 16px;
   --bg: #1e1f22; --panel: #2a2b2f; --panel2: #323338; --line: #3c3d43; --text: #d9d9de; --dim: #8b8c94;
   --accent: #4a9eff; --accent2: #2f6fb8; --danger: #e25c5c;
   /* sidebar widths (sidebar.js sets them; these are the defaults) */
@@ -538,20 +538,21 @@ button.danger:not(:disabled):hover { border-color: var(--danger); color: var(--d
 
 /* ---------------- shared sidebar component (sidebar.js) ---------------- */
 .sb { position: relative; }
-.sb-grip { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 6; }
+.sb-grip { position: absolute; top: 0; bottom: 0; width: 5px; cursor: ew-resize; z-index: 8; }
 .sb-left > .sb-grip { right: 0; } .sb-right > .sb-grip { left: 0; }
 .sb-grip:hover, .dragging .sb-grip:hover { background: rgba(74,158,255,.35); }
 body.dragging { user-select: none; }
-.sb-tog { position: absolute; top: 50%; transform: translateY(-50%); z-index: 7; width: 14px; height: 40px; padding: 0;
-  font-size: 15px; line-height: 1; border-radius: 4px; background: var(--panel2); border: 1px solid var(--line); color: var(--dim);
-  opacity: 0; transition: opacity .12s; }
-.sb-left > .sb-tog { right: 1px; } .sb-right > .sb-tog { left: 1px; }
-.sb:hover > .sb-tog { opacity: .45; }
-.sb > .sb-grip:hover + .sb-tog, .sb > .sb-tog:hover { opacity: 1; color: var(--text); border-color: var(--accent); }
-.sb.sb-collapsed { cursor: pointer; overflow: hidden; }
+/* collapse toggle: a full-height strip on the inner edge, chevron in the middle; the sidebar keeps room for it */
+.sb.sb-hastog { box-sizing: border-box; }
+.sb-left.sb-hastog { padding-right: var(--sb-tog) !important; } .sb-right.sb-hastog { padding-left: var(--sb-tog) !important; }
+.sb-tog { position: absolute; top: 0; bottom: 0; z-index: 7; width: var(--sb-tog); height: 100%; padding: 0;
+  font-size: 15px; line-height: 1; border-radius: 0; background: var(--panel2); border: 0; color: var(--dim);
+  transition: color .12s, background .12s; }
+.sb-left > .sb-tog { right: 0; border-left: 1px solid var(--line); } .sb-right > .sb-tog { left: 0; border-right: 1px solid var(--line); }
+.sb > .sb-tog:hover { color: var(--text); background: #3a3b41; box-shadow: inset 0 0 0 1px var(--accent); }
+.sb.sb-collapsed { cursor: pointer; overflow: hidden; padding: 0 !important; }
 .sb.sb-collapsed > :not(.sb-tog) { display: none !important; }
-.sb.sb-collapsed > .sb-tog { opacity: 1; left: 1px; right: auto; top: 10px; transform: none; }
-.sb.sb-collapsed:hover { background: #2d2e33; }
+.sb.sb-collapsed > .sb-tog { left: 0; right: 0; width: 100%; border: 0; }
 
 /* ---------------- setup check (setup.js) ---------------- */
 #setupDlg { position: fixed; inset: 0; z-index: 990; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; }
@@ -671,3 +672,17 @@ body.page-mode #secFinish h4 .pageonly { display: inline; }
 .fin-info b { color: var(--text); font-weight: 500; }
 .fin-prompt textarea { width: 100%; margin-top: 4px; resize: vertical; font: inherit; font-size: 12px; }
 #secFinish .btns .primary { flex: 1; }
+
+/* ---------------- Empty workspace (no project open) ---------------- */
+#emptyWs { display: none; }
+body.no-project:not(.create-mode) #emptyWs { display: flex; flex: 1; min-width: 0; align-items: flex-start; justify-content: center; overflow: auto; padding: 60px 20px; }
+body.no-project #tools, body.no-project #panelList, body.no-project #placeSide, body.no-project #stage,
+body.no-project #panels, body.no-project #subbar, body.no-project .nocreate, body.no-project #charPal { display: none !important; }
+.ew-box { width: 420px; max-width: 100%; }
+.ew-box h2 { margin: 0 0 6px; font-size: 18px; font-weight: 500; }
+.ew-box p { color: var(--dim); margin: 0 0 16px; }
+.ew-box h4 { margin: 24px 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim); font-weight: 500; }
+.ew-list { display: flex; flex-direction: column; gap: 8px; }
+.ew-list button { display: flex; justify-content: space-between; gap: 8px; text-align: left; padding: 8px 10px; }
+.ew-list .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ew-list .meta { color: var(--dim); font-size: 11px; flex: none; }

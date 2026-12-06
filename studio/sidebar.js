@@ -5,7 +5,7 @@
 // The width lives in the CSS variable --sb-<key> on <html>; the layouts (studio.css) use it, so restyling the app
 // does not touch this behaviour. Sidebars that the app re-renders get their grip back automatically.
 (() => {
-  const RAIL = 16;
+  const RAIL = 16;                               // collapsed width = the toggle strip (--sb-tog in studio.css)
   const CFG = [
     // key        element                            side     min  max  default  collapsible
     { key: "panel", sel: "#panels", side: "right", min: 240, max: 720, def: 300, collapsible: true, old: "sideW" },
@@ -58,7 +58,7 @@
     el.appendChild(g);
     if (c.collapsible) {
       const b = document.createElement("button");
-      b.className = "sb-tog";
+      b.className = "sb-tog"; el.classList.add("sb-hastog");
       b.addEventListener("click", (e) => { e.stopPropagation(); toggle(c.key); });
       el.appendChild(b);
       el.addEventListener("click", () => { if (isCollapsed(c)) toggle(c.key, false); });

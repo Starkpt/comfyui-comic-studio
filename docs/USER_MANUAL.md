@@ -107,6 +107,10 @@ top-right) shows progress.
   (after `http://127.0.0.1:8188`). The address follows the mode buttons, so the browser's **Back / Forward** switch
   modes, a **reload** stays in the same mode, and a bookmark opens that mode directly. `/comic` opens Panel mode.
   `/comic/keyframes` is reserved for the animation mode and opens Panel mode until then.
+- **Project tabs**: one per open project; **+** starts a new one. Every tab can be closed (✕), the last one too: the
+  project stays saved on disk. With no project open, Panel and Page mode show an empty workspace with **New project**
+  and **Recent projects** (the 12 most recently changed, with their panel count); click one to open it. A reload keeps
+  the workspace empty until you open a project. Assets mode works as usual without a project.
 - **Tools** (left strip): Move (V), Place character (P), Pan (H), Brush (B; E toggles the eraser), Crowd (C), and in
   Page mode the Bubble tool (T).
 - **Panels list** (left, Panel mode) / **Pages list** (Page mode): thumbnails; drag to reorder; pencil = rename,
@@ -127,8 +131,8 @@ top-right) shows progress.
   - Assets: the prompt and Save (Library), Save to Library (Create), Save to pose library (Create → Pose).
 - **All sidebars work the same way** (Panel, Page, Library and Create): drag the inner edge to make a sidebar wider or
   narrower (each has limits, e.g. the right sidebar 240–720 px, the panels list 140–250 px); **double-click the edge**
-  for its default width. Widths are remembered. Most sidebars can also **collapse** to a thin rail: hover the inner
-  edge and click the small arrow button; click the rail to open it again. (The panels list hides with **L** instead;
+  for its default width. Widths are remembered. Most sidebars can also **collapse** to a thin rail: click the strip
+  with the arrow along the sidebar's inner edge; click the rail to open it again. (The panels list hides with **L** instead;
   Quick edit closes with its ×.) **View → Reset sidebar layout** restores every sidebar's default width and opens them.
 - **Minimap** (bottom right of the canvas, **M**): the whole picture with the visible area; click to jump.
 - **Render queue** (**Queue** button at the top right of the menu bar, or **Q**): every job the app sends to ComfyUI
@@ -157,10 +161,10 @@ A **project** holds all panels and pages of one story. Every change is saved aut
 | Save (Ctrl+S) | save now |
 | New project… | a new, empty project in a new tab |
 | Rename project… | rename the current project |
-| Close tab | close the project (it stays on disk) |
+| Close tab | close the project (it stays on disk); closing the last one leaves an empty workspace |
 | Pack project images | copy the images the project uses into the project folder of the repository, so the project opens complete on another computer |
 | Export page PNG | (Page mode) the current page as a print-ready PNG |
-| Delete project… | moves the project to the trash folder (not deleted for good) |
+| Delete project… | moves the project to the trash folder (not deleted for good); the next open tab takes its place, or the empty workspace when it was the last one |
 
 ### Edit menu
 Undo (**Ctrl+Z**), Redo (**Ctrl+Y**), Add / Duplicate / Rename / Delete panel (Panel mode) or page (Page mode),

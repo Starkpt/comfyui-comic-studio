@@ -223,7 +223,8 @@
     if (saveTimer) await flushSave();
     S.project = await api(`/comic/api/project/${pid}`);
     if (!S.project.panels.length) S.project.panels.push({ id: "p1", name: "Panel 1", loc: null, layers: [] });
-    localStorage.setItem("comicStudio.project", pid);
+    localStorage.setItem("comicStudio.project", pid); LS.set("noProject", "");
+    document.body.classList.remove("no-project");
     S.project.pages = S.project.pages || [];
     S.panelId = null; S.pageId = null; S.psel = null;
     await openPanel(S.project.panels[0].id);
@@ -256,21 +257,22 @@
   const tabIds = () => { try { return JSON.parse(LS.get("tabs", "[]")) || []; } catch (e) { return []; } };
   function renderProjectBar() {
     api("/comic/api/projects").then((list) => {
-      if (!S.project) return;
+      const cur = S.project ? S.project.id : null;
       const tabs = tabIds().filter((id) => list.some((p) => p.id === id));
-      if (!tabs.includes(S.project.id)) tabs.push(S.project.id);
+      if (cur && !tabs.includes(cur)) tabs.push(cur);
       LS.set("tabs", JSON.stringify(tabs));
-      const nm = (id) => esc((id === S.project.id ? S.project : list.find((x) => x.id === id)).name);
-      $("tabs").innerHTML = tabs.map((id) => `<div class="ptab ${id === S.project.id ? "active" : ""}" data-id="${id}" title="${nm(id)}">
-          <span class="nm">${nm(id)}</span>${tabs.length > 1 ? `<span class="x" data-x="1" title="Close tab (the project stays saved; File > Open project)">&#x2715;</span>` : ""}</div>`).join("")
+      const nm = (id) => esc((id === cur ? S.project : list.find((x) => x.id === id)).name);
+      $("tabs").innerHTML = tabs.map((id) => `<div class="ptab ${id === cur ? "active" : ""}" data-id="${id}" title="${nm(id)}">
+          <span class="nm">${nm(id)}</span><span class="x" data-x="1" title="Close tab (the project stays saved; File > Open project)">&#x2715;</span></div>`).join("")
         + `<div class="ptab add" title="New project">+</div>`;
       $("tabs").querySelectorAll(".ptab").forEach((el) => el.onclick = (e) => {
         if (el.classList.contains("add")) return newProject();
-        if (e.target.dataset.x) return closeTab(el.dataset.id);
-        if (el.dataset.id !== S.project.id) openProject(el.dataset.id);
+        if (e.target.closest("[data-x]")) return closeTab(el.dataset.id);
+        if (el.dataset.id !== cur) openProject(el.dataset.id);
       });
-      $("projList").innerHTML = list.map((p) => `<button data-pid="${p.id}" class="${p.id === S.project.id ? "cur" : ""}">${esc(p.name)}</button>`).join("");
+      $("projList").innerHTML = list.map((p) => `<button data-pid="${p.id}" class="${p.id === cur ? "cur" : ""}">${esc(p.name)}</button>`).join("");
       $("projList").querySelectorAll("button").forEach((b) => b.onclick = () => { closeMenus(); openProject(b.dataset.pid); });
+      if (!S.project) renderEmpty(list);
     });
     renderPanelList();
   }
@@ -305,10 +307,31 @@
     } catch (e) { status("Pack failed: " + e.message); }
   }
   async function closeTab(id) {
-    const tabs = tabIds(); if (tabs.length < 2) return;
-    const i = tabs.indexOf(id); if (i < 0) return;
+    const tabs = tabIds(), i = tabs.indexOf(id); if (i < 0) return;
     tabs.splice(i, 1); LS.set("tabs", JSON.stringify(tabs));
-    if (id === S.project.id) await openProject(tabs[Math.max(0, i - 1)]); else renderProjectBar();
+    if (!S.project || id !== S.project.id) return renderProjectBar();
+    if (tabs.length) await openProject(tabs[Math.max(0, i - 1)]); else await closeWorkspace();
+  }
+  async function closeWorkspace() {          // no project open: the work area shows New project / recent projects
+    if (saveTimer) { storePanel(); await flushSave(); }
+    S.project = null; S.layers = []; S.sel = null; S.panelId = null; S.pageId = null; S.psel = null;
+    localStorage.removeItem("comicStudio.project"); LS.set("noProject", "1");
+    H.undo = []; H.redo = []; updateUndoUi();
+    document.body.classList.add("no-project");
+    renderProjectBar(); status("");
+  }
+  function renderEmpty(list) {
+    const ago = (t) => { if (!t) return ""; const d = (Date.now() / 1000 - t) / 86400;
+      return d < 1 ? "today" : d < 2 ? "yesterday" : d < 30 ? `${Math.floor(d)} days ago` : new Date(t * 1000).toLocaleDateString(); };
+    $("emptyWs").innerHTML = `<div class="ew-box">
+      <h2>No project open</h2>
+      <p>Start a new comic project, or open one you saved.</p>
+      <div class="btns"><button class="primary" id="ewNew">New project</button></div>
+      ${list.length ? `<h4>Recent projects</h4><div class="ew-list">${list.slice(0, 12).map((p) =>
+        `<button data-pid="${p.id}"><span class="nm">${esc(p.name)}</span><span class="meta">${p.panels} panel${p.panels === 1 ? "" : "s"}${p.updated ? " · " + ago(p.updated) : ""}</span></button>`).join("")}</div>` : ""}
+    </div>`;
+    $("ewNew").onclick = () => newProject();
+    $("emptyWs").querySelectorAll("[data-pid]").forEach((b) => (b.onclick = () => openProject(b.dataset.pid)));
   }
   async function deleteProject() {
     if (!confirm(`Delete the project "${S.project.name}"? The file is moved to bank/projects/_trash (not erased).`)) return;
@@ -316,8 +339,8 @@
     await fetch(`/comic/api/project/${id}`, { method: "DELETE" });
     const list = await api("/comic/api/projects");
     const tabs = tabIds().filter((t) => t !== id && list.some((p) => p.id === t)); LS.set("tabs", JSON.stringify(tabs));
-    const next = tabs[0] || (list[0] && list[0].id) || (await postJson("/comic/api/projects", { name: "New project" })).id;
-    S.project = null; await openProject(next);
+    S.project = null;
+    if (tabs[0]) await openProject(tabs[0]); else await closeWorkspace();    // no other tab: empty workspace
   }
   async function renameProject() {
     const name = prompt("Project name:", S.project.name); if (!name) return;
@@ -541,7 +564,10 @@
     renderChars();
     const list = await api("/comic/api/projects");
     let pid = localStorage.getItem("comicStudio.project");
-    if (!list.find((p) => p.id === pid)) pid = list.length ? list[0].id : null;
+    if (!list.find((p) => p.id === pid)) {
+      if (list.length && LS.get("noProject", "") === "1") { await closeWorkspace(); status(""); return; }
+      pid = list.length ? list[0].id : null;
+    }
     if (!pid) {                                   // first run: the M1-M4 browser layout becomes Panel 1
       const old = JSON.parse(localStorage.getItem("comicStudio.m1") || "null");
       const pr = await postJson("/comic/api/projects", { name: "My first project",
@@ -754,6 +780,7 @@
 
   function renderLayers() {
     renderFinish();
+    if (!S.project) { $("layers").innerHTML = ""; return; }
     if (S.mode === "page" && window.CSPages) return window.CSPages.renderLayers();
     const list = orderedLayers().slice().reverse();   // top of the list = front
     const rows = [], done = new Set();             // a group's header + members sit where its frontmost member is
@@ -1233,6 +1260,7 @@
   }
   function renderProps() {
     renderFinish();
+    if (!S.project) { $("props").innerHTML = ""; return; }
     renderPropsInner();
     if (S.mode === "page") return;
     const l = S.layers.find((x) => x.id === S.sel);
@@ -1954,7 +1982,7 @@
     return P.findIndex(([x, y]) => { const [a, b] = toScreen(x, y); return Math.abs(a - sx) < 7 && Math.abs(b - sy) < 7; });
   }
 
-  function draw() { drawMain(); drawMinimap(); }
+  function draw() { if (!S.project) return; drawMain(); drawMinimap(); }
 
   // ---------- minimap: the whole plate/page with the visible area; click or drag to move there ----------
   let mmOn = LS.get("minimap", "1") === "1";
@@ -2849,8 +2877,9 @@ Cancel = render them first (Render all)`)) {
 
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
-    if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) { e.preventDefault(); if (!document.body.classList.contains("create-mode")) saveNow(); return; }
+    if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) { e.preventDefault(); if (!document.body.classList.contains("create-mode") && S.project) saveNow(); return; }
     if (document.body.classList.contains("create-mode")) return;      // the Assets mode has its own controls
+    if (!S.project) return;                                             // empty workspace: nothing to edit
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if ((e.ctrlKey || e.metaKey) && (e.key === "y" || e.key === "Y")) { e.preventDefault(); redo(); return; }
     if (e.code === "Space") { S.spaceDown = true; cv.style.cursor = "grab"; e.preventDefault(); }
@@ -2891,7 +2920,7 @@ Cancel = render them first (Render all)`)) {
   });
   window.addEventListener("mousedown", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
   const CMD = {
-    projSave: saveNow, projPack: packProject, projNew: newProject, projRen: renameProject, projClose: () => closeTab(S.project.id), projDel: deleteProject,
+    projSave: saveNow, projPack: packProject, projNew: newProject, projRen: renameProject, projClose: () => S.project && closeTab(S.project.id), projDel: deleteProject,
     pageExport: () => $("pageExport").click(), undo, redo,
     panelAdd: () => addPanel(false), panelDup: () => addPanel(true), panelRen: () => renamePanel(), panelDel: () => deletePanel(),
     pageAdd: () => window.CSPages.addPage(), pageDup: () => window.CSPages.dupPage(S.pageId),
@@ -2906,13 +2935,18 @@ Cancel = render them first (Render all)`)) {
   };
   function openDocs(section) { const w = window.open("/comic/docs" + (section ? "#" + section : ""), "comicStudioDocs"); if (w) w.focus(); }
   window.addEventListener("keydown", (e) => { if (e.key === "F1") { e.preventDefault(); openDocs(""); } });
-  document.querySelectorAll(".mdrop button[data-cmd]").forEach((b) => b.onclick = () => { closeMenus(); CMD[b.dataset.cmd](); });
+  const NO_PROJECT_OK = new Set(["projNew", "zoomIn", "zoomOut", "resetLayout", "docs", "docsStart", "docsKeys", "docsLimits", "docsTrouble", "setupCheck"]);
+  document.querySelectorAll(".mdrop button[data-cmd]").forEach((b) => b.onclick = () => {
+    closeMenus();
+    if (!S.project && !NO_PROJECT_OK.has(b.dataset.cmd)) return status("No project open: start one with New project, or open a recent one.");
+    CMD[b.dataset.cmd]();
+  });
   $("mmClose").onclick = () => toggleMinimap(false);
   $("locUpdate").onclick = async () => {
     const { id, view, lighting } = S.loc;
     if (await exportLocAsset(id)) { await loadLocation(id, view, lighting); status("Location updated from Assets."); }
   };
-  window.addEventListener("beforeunload", () => { if (saveTimer) { storePanel();
+  window.addEventListener("beforeunload", () => { if (saveTimer && S.project) { storePanel();
     navigator.sendBeacon && fetch(`/comic/api/project/${S.project.id}`, { method: "PUT", keepalive: true,
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: S.project.name, panels: S.project.panels, pages: S.project.pages || [] }) }); } });
   $("zoomIn").onclick = () => zoomBy(1.2);

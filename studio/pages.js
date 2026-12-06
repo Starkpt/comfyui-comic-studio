@@ -468,6 +468,7 @@
     CS.storePanel();
     S.mode = m; document.body.classList.toggle("page-mode", m === "page");
     $("modePanel").classList.toggle("active", m === "panel"); $("modePage").classList.toggle("active", m === "page");
+    if (!S.project) { CS.renderPanelList(); CS.renderLayers(); CS.renderProps(); return; }   // empty workspace
     if (m === "page") { ensurePage(); renderPageBar(); S.psel = null; CS.setTool("move"); } else CS.setTool(S.tool === "bubble" ? "move" : S.tool);
     CS.renderPanelList();
     CS.resize(); CS.fit(); CS.renderLayers(); CS.renderProps(); CS.draw();
