@@ -162,6 +162,7 @@ A **project** holds all panels and pages of one story. Every change is saved aut
 | New project… | a new, empty project in a new tab |
 | Rename project… | rename the current project |
 | Close tab | close the project (it stays on disk); closing the last one leaves an empty workspace |
+| Clean unused renders… | finds the layer pictures in output/comic_studio/layers that no project uses (old versions, deleted layers; projects in the trash count as using theirs, pictures from the last hour are skipped) and deletes them after asking. The first-run starter pictures are never deleted |
 | Pack project images | copy the images the project uses into the project folder of the repository, so the project opens complete on another computer |
 | Export page PNG | (Page mode) the current page as a print-ready PNG |
 | Delete project… | moves the project to the trash folder (not deleted for good); the next open tab takes its place, or the empty workspace when it was the last one |
@@ -449,7 +450,7 @@ Select a character layer to see its **Properties**, in groups split by a line (c
 | Group | which layer group it belongs to, or **+ New group…** |
 | Character, Height | the character, and their height in metres (from the bank; change it for a child, a giant…) |
 | Seed | the random seed; the dice gives a new one |
-| Version | earlier renders and edits of this layer (the last 12); pick one to switch back. **Pin** keeps a version for good (marked ★; pinned ones never drop out and survive deleting). **Delete this version** removes it from the list and shows the one before; **Delete the others** keeps only the shown version plus pinned ones. The pictures stay in output/. Pairs and crowds have the same row |
+| Version | earlier renders and edits of this layer (the last 12); pick one to switch back. **Pin** keeps a version for good (marked ★; up to 6 per layer; pinned ones never drop out and survive deleting). **Delete this version** removes it and shows the one before; **Delete the others** keeps only the shown version plus pinned ones. A deleted version's picture is deleted too, unless a project still uses it (the status line says which were kept). When the list is full, a note names the version the next render will drop (the oldest unpinned); its picture goes the same way. Undo brings a deleted version back to the list but not its picture. Pairs and crowds have the same row |
 | Outfit | **Base (from the character)**: one of the character's own outfits (Assets > Library > Outfits). **Composed**: pick the clothes for this layer only, see below |
 | Items | their usual items, or none |
 | Pose | the pose (dropdown), **Gallery…** (visual pose picker, chapter 9), **From picture…** (pose from any image) |

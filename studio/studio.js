@@ -2488,17 +2488,34 @@
   // ---------- versions (the renders of a layer): pick, pin, delete. Only the list changes: the picture files stay in
   // output/ (other panels, projects or panel layers may use them).
   const MAX_VERSIONS = 12;                     // newest unpinned ones are kept; pinned ones never drop out
+  const MAX_PINS = 6;                          // so the list never grows past MAX_VERSIONS
+  // pictures of versions that left the list: deleted when no project uses them any more (server checks every project)
+  async function dropPictures(entries, what) {
+    const urls = [...new Set(entries.map((h) => h.imgUrl).filter(Boolean))];
+    if (!urls.length) return null;
+    if (saveTimer) { storePanel(); await flushSave(); }          // the project file must not name them any more
+    try {
+      const r = await postJson("/comic/api/renders/delete", { urls });
+      const kept = r.kept || [];
+      status(`${what}${r.deleted.length ? ` · ${r.deleted.length} picture${r.deleted.length > 1 ? "s" : ""} deleted` : ""}` +
+        (kept.length ? ` · ${kept.length} kept (still used in ${[...new Set(kept.flatMap((k) => k.used_by))].join(", ")})` : ""));
+      return r;
+    } catch (e) { status(`${what} (pictures not deleted: ${e.message})`); return null; }
+  }
   const numberVersions = (H) => H.forEach((h, i) => { if (!h.n) h.n = i + 1; });
   function addVersion(l, entry) {
     const H = (l.history || []).slice();
     numberVersions(H);
     H.push({ ...entry, n: H.reduce((m, h) => Math.max(m, h.n), 0) + 1 });
+    const dropped = [];
     while (H.length > MAX_VERSIONS) {
       const k = H.findIndex((h) => !h.pin);
       if (k < 0 || k === H.length - 1) break;
-      H.splice(k, 1);
+      dropped.push(...H.splice(k, 1));
     }
     l.history = H;
+    if (dropped.length) setTimeout(() => dropPictures(dropped,
+      `${l.name}: v${dropped.map((h) => h.n).join(", v")} dropped (a layer keeps ${MAX_VERSIONS} versions)`), 1500);
   }
   function versionUi(l, desc) {
     const H = l.history || [];
@@ -2506,28 +2523,34 @@
     numberVersions(H);
     const cur = H.find((h) => h.imgUrl === l.imgUrl), others = H.filter((h) => h !== cur && !h.pin).length;
     return `<div class="row"><span>Version</span><select id="pVer">${H.map((h, i) => `<option value="${i}" ${h === cur ? "selected" : ""}>${h.pin ? "&#x2605; " : ""}v${h.n}: ${desc(h)}</option>`).join("")}</select></div>
-      ${cur ? `<div class="row"><span></span><span><button id="pVerPin" title="A pinned version is never dropped (a layer keeps its last ${MAX_VERSIONS} renders) and stays when you delete the others">${cur.pin ? "Unpin" : "Pin"}</button>
+      ${(() => { const pins = H.filter((h) => h.pin).length, next = H.find((h) => !h.pin && h !== H[H.length - 1]);
+        return H.length >= MAX_VERSIONS && next ? `<p class="note warn">${H.length} of ${MAX_VERSIONS} versions: the next render drops
+          v${next.n} (the oldest unpinned) and deletes its picture. Pin it to keep it.</p>` : ""; })()}
+      ${cur ? `<div class="row"><span></span><span><button id="pVerPin" ${!cur.pin && H.filter((h) => h.pin).length >= MAX_PINS ? `disabled title="${MAX_PINS} versions are pinned already (the most a layer can keep): unpin one first"` : `title="A pinned version is never dropped (a layer keeps its last ${MAX_VERSIONS} renders, up to ${MAX_PINS} pinned) and stays when you delete the others"`}>${cur.pin ? "Unpin" : "Pin"}</button>
         <button id="pVerOthers" class="danger" ${others ? "" : "disabled"} title="Remove every other version except pinned ones">Delete the others</button>
         <button id="pVerDel" class="danger" ${cur.pin ? 'disabled title="Unpin it first"' : 'title="Remove this version from the list and show the one before it"'}>Delete this version</button></span></div>` : ""}`;
   }
   function wireVersionUi(l, apply) {             // apply(h): show version h (type-specific: settings, image, redraw)
     const H = l.history || [], cur = () => H.find((h) => h.imgUrl === l.imgUrl);
     if ($("pVer")) $("pVer").onchange = (e) => apply(H[+e.target.value]);
-    if ($("pVerPin")) $("pVerPin").onclick = () => { const c = cur(); if (!c) return; c.pin = !c.pin; renderProps(); save(); };
+    if ($("pVerPin")) $("pVerPin").onclick = () => { const c = cur(); if (!c) return;
+      if (!c.pin && H.filter((h) => h.pin).length >= MAX_PINS) return status(`${MAX_PINS} versions are pinned already: unpin one first.`);
+      c.pin = !c.pin; renderProps(); save(); };
     if ($("pVerDel")) $("pVerDel").onclick = async () => {
       const c = cur(); if (!c || c.pin) return;
+      if (!confirm(`Delete version v${c.n} of "${l.name}"? Its picture is deleted too, unless another project uses it.`)) return;
       const i = H.indexOf(c);
       l.history = H.filter((h) => h !== c);
       await apply(l.history[Math.max(0, i - 1)]);
-      status(`Version v${c.n} removed from the list (its picture stays in output/).`);
+      await dropPictures([c], `Version v${c.n} deleted`);
     };
     if ($("pVerOthers")) $("pVerOthers").onclick = () => {
       const c = cur(); if (!c) return;
       const gone = H.filter((h) => h !== c && !h.pin);
-      if (!gone.length || !confirm(`Delete ${gone.length} other version${gone.length > 1 ? "s" : ""} of "${l.name}"? Pinned versions stay.`)) return;
+      if (!gone.length || !confirm(`Delete ${gone.length} other version${gone.length > 1 ? "s" : ""} of "${l.name}" and their pictures? Pinned versions stay; pictures another project uses are kept.`)) return;
       l.history = H.filter((h) => h === c || h.pin);
       renderProps(); save();
-      status(`${gone.length} version${gone.length > 1 ? "s" : ""} removed from the list (the pictures stay in output/).`);
+      dropPictures(gone, `${gone.length} version${gone.length > 1 ? "s" : ""} deleted`);
     };
   }
 
@@ -2978,7 +3001,7 @@ Cancel = render them first (Render all)`)) {
   });
   window.addEventListener("mousedown", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
   const CMD = {
-    projSave: saveNow, projPack: packProject, projNew: newProject, projRen: renameProject, projClose: () => S.project && closeTab(S.project.id), projDel: deleteProject,
+    projSave: saveNow, projPack: packProject, cleanRenders, projNew: newProject, projRen: renameProject, projClose: () => S.project && closeTab(S.project.id), projDel: deleteProject,
     pageExport: () => $("pageExport").click(), undo, redo,
     panelAdd: () => addPanel(false), panelDup: () => addPanel(true), panelRen: () => renamePanel(), panelDel: () => deletePanel(),
     pageAdd: () => window.CSPages.addPage(), pageDup: () => window.CSPages.dupPage(S.pageId),
@@ -2993,7 +3016,18 @@ Cancel = render them first (Render all)`)) {
   };
   function openDocs(section) { const w = window.open("/comic/docs" + (section ? "#" + section : ""), "comicStudioDocs"); if (w) w.focus(); }
   window.addEventListener("keydown", (e) => { if (e.key === "F1") { e.preventDefault(); openDocs(""); } });
-  const NO_PROJECT_OK = new Set(["projNew", "zoomIn", "zoomOut", "resetLayout", "docs", "docsStart", "docsKeys", "docsLimits", "docsTrouble", "setupCheck"]);
+  async function cleanRenders() {
+    if (saveTimer && S.project) { storePanel(); await flushSave(); }
+    const u = await api("/comic/api/renders/unused").catch((e) => ({ error: e.message }));
+    if (u.error) return status("Could not check the renders: " + u.error);
+    const mb = (u.bytes / 1048576).toFixed(1);
+    if (!u.count) return alert(`No unused layer renders: all ${u.total} pictures in output/comic_studio/layers are used by a project (or are less than an hour old).`);
+    if (!confirm(`${u.count} of ${u.total} layer pictures (${mb} MB) in output/comic_studio/layers are not used by any project` +
+      ` (trash included; pictures from the last hour are skipped).\n\nDelete them? This cannot be undone.`)) return;
+    const r = await postJson("/comic/api/renders/clean", {});
+    status(`Deleted ${r.deleted} unused layer picture${r.deleted === 1 ? "" : "s"} (${(r.bytes / 1048576).toFixed(1)} MB).`);
+  }
+  const NO_PROJECT_OK = new Set(["cleanRenders", "projNew", "zoomIn", "zoomOut", "resetLayout", "docs", "docsStart", "docsKeys", "docsLimits", "docsTrouble", "setupCheck"]);
   document.querySelectorAll(".mdrop button[data-cmd]").forEach((b) => b.onclick = () => {
     closeMenus();
     if (!S.project && !NO_PROJECT_OK.has(b.dataset.cmd)) return status("No project open: start one with New project, or open a recent one.");

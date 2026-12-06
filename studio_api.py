@@ -1500,6 +1500,34 @@ async def studio_asset_unexport(request):
         return _err(e)
 
 
+def _renders():
+    """pipeline/renders.py, reloaded on every call (small; edits apply without a restart)."""
+    import importlib, sys
+    if PIPELINE not in sys.path:
+        sys.path.insert(0, PIPELINE)
+    import renders
+    return importlib.reload(renders)
+
+
+@R.post("/comic/api/renders/delete")
+async def studio_renders_delete(request):
+    """Delete the layer pictures behind these /view URLs that no project uses any more (BACKLOG 10)."""
+    body = await request.json()
+    return web.json_response(_renders().delete_unused(body.get("urls") or []))
+
+
+@R.get("/comic/api/renders/unused")
+async def studio_renders_unused(request):
+    """Layer pictures (output/comic_studio/layers) no project uses, older than an hour: {files, bytes, total}."""
+    u = _renders().unused()
+    return web.json_response({"count": len(u["files"]), "bytes": u["bytes"], "total": u["total"], "files": u["files"][:50]})
+
+
+@R.post("/comic/api/renders/clean")
+async def studio_renders_clean(request):
+    return web.json_response(_renders().clean())
+
+
 @R.get("/comic/api/wardrobe")
 async def studio_wardrobe(request):
     """What a Panel layer can compose an outfit from (BACKLOG 40): {torso, legs, feet, acc: [{v, label, group}]}."""
