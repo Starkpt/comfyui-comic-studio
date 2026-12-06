@@ -17,14 +17,16 @@ QWEN = {
     "lightning": {4: "qwen/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
                   8: "qwen/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors"},
     "shift": 3.1,
+    "angles": "qwen/qwen-image-edit-2511-multiple-angles-lora.safetensors",   # fal, Apache-2.0: "<sks> <az> <el> <dist>"
 }
 
 
 def edit_graph(prompt, image1, image2=None, image3=None, prefix="comic_edit/edit", seed=1, steps=4,
-               lightning=True, negative="", ids="", size=None):
+               lightning=True, negative="", ids="", size=None, loras=None):
     """size: (w, h) to edit at instead of Qwen's preferred size (use for edits that must line up with the input).
     prompt / image1 / image2 / image3 may be plain values (file names in input/, text) or links [node_id, slot]
-    from a bigger graph. `ids` prefixes this block's node ids so it can be merged into another graph."""
+    from a bigger graph. `ids` prefixes this block's node ids so it can be merged into another graph.
+    loras: [(file in models/loras, strength)] chained after Lightning (e.g. the multiple-angles LoRA)."""
     k = lambda n: f"{ids}{n}"
     is_link = lambda v: isinstance(v, list) and len(v) == 2
     G = {
@@ -50,6 +52,10 @@ def edit_graph(prompt, image1, image2=None, image3=None, prefix="comic_edit/edit
         G[k(4)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": [k(3), 0], "lora_name": QWEN["lightning"][steps].replace("/", os.sep),
                                                                    "strength_model": 1.0}}
         model = [k(4), 0]
+    for i, (name, w) in enumerate(loras or []):
+        G[k(f"l{i}")] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": model, "lora_name": name.replace("/", os.sep),
+                                                                       "strength_model": float(w)}}
+        model = [k(f"l{i}"), 0]
     enc = {"clip": [k(5), 0], "vae": [k(6), 0], "image1": [k(11), 0]}
     for slot, img, nid in (("image2", image2, k(12)), ("image3", image3, k(13))):
         if is_link(img):

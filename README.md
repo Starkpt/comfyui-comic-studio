@@ -11,6 +11,16 @@ ComfyUI's menu. &nbsp;·&nbsp; [User manual](docs/USER_MANUAL.md) &nbsp;·&nbsp;
 
 Free and open source (GPL-3.0). Early release.
 
+### What's new in 0.1.3
+- **Camera gizmo:** orbit a small figure to pick a character's direction (8 directions, including back views) and
+  camera height; **Turn this render** moves the camera around a finished render while keeping it (optional LoRA).
+- **360° panorama locations:** render a whole room once, look around it and cut as many views as you like; every view
+  shows the same place, with an exact horizon and camera (two optional models).
+- **Layers:** groups, crowds split into individual people, multi-select (Ctrl / Shift+click), Duplicate, empty layers.
+- **Outfits** composed piece by piece with a color per piece; **sit spots** on recognised furniture.
+- **Render queue** with progress and time estimates; **version management** (pin, delete, clean unused renders).
+- Credit mark on pages (switchable), addresses per mode, many fixes.
+
 ---
 
 ## Panel mode
@@ -18,17 +28,23 @@ Free and open source (GPL-3.0). Early release.
 ![Panel mode](docs/images/panel_mode.jpg)
 
 - **Layers** for characters, pairs (two people interacting), crowds, creatures and the location plate. Move, flip,
-  hide, lock and reorder them.
+  hide, lock, group and duplicate them; select several with Ctrl / Shift+click and move them together. Crowds can be
+  split into individual people.
 - **Real scale and depth.** Each location has a detected floor and horizon. Drag a character along the floor and it
   resizes with distance, and nearer characters are drawn in front automatically.
+- **Camera gizmo** on every character: drag around a small figure to pick the direction (front, three-quarter,
+  profile, back three-quarter, back) and the camera height. **Turn this render** keeps the exact render and moves the
+  camera around it (Qwen + Multiple Angles LoRA, optional).
 - **Walls and objects.** Walls are found in the depth map, so characters snap to stand against them. Furniture, doors
   and other objects are recognised and placed in depth, so a character behind a desk is hidden by it, while you drag and
-  in the finished panel.
+  in the finished panel. **Sit spots** seat a character on a recognised chair or sofa.
 - **Make Panel** composes everything, blends the edges, adds contact shadows, upscales 2× and re-details faces and
   hands with each character's own LoRA, so background characters get the same detail as the foreground.
 - **Compose with Qwen** (optional) makes people interact naturally, e.g. "they face each other and shake hands".
 - **Edit by instruction** (Qwen-Image-Edit 2511) changes an outfit, expression, item or pose while keeping identity.
-- **Version history** for each character layer.
+- **Outfits** from the character's own outfits, or composed piece by piece with a color per piece.
+- **Version history** for each character layer: pin, delete, and clean up renders no project uses.
+- **Render queue** with progress and time estimates; jobs run one at a time and can be cancelled or retried.
 
 ## Characters and assets
 
@@ -54,10 +70,12 @@ Free and open source (GPL-3.0). Early release.
 ## Locations, finishing and pages
 
 - **Location bank** for recurring places, each with several views and lightings (day, evening, night...).
+- **360° panorama locations:** render the whole place once (Qwen-Image 2512 + a 360 LoRA, optional), look around it
+  in the browser and make views; each view is repainted in the app's style and keeps an exact horizon and camera.
 - **New camera angle** of the same room: depth re-projection plus Qwen fills in the newly visible areas.
 - **Fix an area** (inpaint), **black & white manga** (screentone, flat tones, ink lines), **focus and speed lines**.
 - **Page mode:** page size presets, ready-made layouts, gutters and bleed, reading direction, speech, thought and
-  shout bubbles, a black & white page switch, and PNG export at print DPI.
+  shout bubbles, a black & white page switch, a small switchable credit mark, and PNG export at print DPI.
 
 ## Requirements
 
@@ -69,7 +87,8 @@ Free and open source (GPL-3.0). Early release.
   [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF).
 - **Models,** about 35 GB plus 7 GB for LoRA training: an Illustrious/NoobAI checkpoint, NoobAI OpenPose and lineart
   ControlNets, Qwen-Image-Edit 2511 (GGUF Q4) with its text encoder, VAE and Lightning LoRAs, 4x-AnimeSharp, BiRefNet
-  and the adetailer YOLO detectors.
+  and the adetailer YOLO detectors. Optional: the Multiple Angles LoRA (0.3 GB, Turn) and Qwen-Image 2512 GGUF plus
+  the Qwen 360 Diffusion LoRA (13 GB, panorama locations).
 
 You don't need to collect these by hand. On first start, **Documentation → Setup check** lists what's missing and
 downloads the models into the right folders. The checkpoint comes from Civitai, so it opens in your browser instead.
@@ -80,6 +99,8 @@ downloads the models into the right folders. The checkpoint comes from Civitai, 
 | Make Panel | 1–2 min (+2.5 min with Compose) |
 | Edit by instruction (Qwen) | ~1.5 min |
 | New camera angle | ~2 min |
+| Turn this render (Qwen) | ~1.5 min |
+| 360° panorama (once per place) / a view from it | ~5 min / ~30 s |
 | Black & white, effect lines | seconds |
 | LoRA training (1000 steps) | ~40 min |
 
@@ -102,10 +123,12 @@ right away. They come without their LoRAs, so new renders of them vary more in t
   while a LoRA trains. Only tested on Windows with NVIDIA.
 - **Identity:** without a trained LoRA, faces and small details vary between renders. More than about three LoRAs at
   once fight each other.
-- **Back views:** back-facing and strongly turned poses often come out facing forward.
+- **Back views:** the standing poses turn reliably (the back three-quarter shows the head over the shoulder); other
+  poses are steered by tags and can come out less turned.
 - **Qwen edits** keep identity well but not perfectly; very different outfits or poses can change small details.
 - **Camera:** new angles work for moderate moves only (no reverse shots), and everything outside the original picture
-  is invented. High and low cameras are approximations.
+  is invented. High and low cameras are approximations. Panorama views can look anywhere but the camera stays at the
+  centre of the place, and the repaint can change small or cut-off objects.
 - **Scene model:** one flat floor. No stairs, slopes or multiple levels.
 - **Objects** are recognised from shape and colour (150 everyday kinds); drawn styles can confuse it, and thin parts
   (chair legs, leaves) can hide a little too much or too little. Object recognition is optional (0.9 GB model).
@@ -124,12 +147,15 @@ The [user manual](docs/USER_MANUAL.md) lists the limits of every feature.
   depth parallax and MP4 export. Later, AI in-betweens between two panels and pose-driven character animation.
 - **Light sources:** place a lamp, window, sun, candle or neon light by point and direction, and get matching light
   and shadows.
-- **Sit and stand spots** on recognised furniture (sit on that chair, lean on that desk).
-- **Layer groups**, and **crowds as groups** so you can pick one person in a crowd and edit them.
-- **Version management:** delete or pin character render versions.
+- **Prompt areas:** draw regions on an empty layer, each with its own prompt.
+- **Group and scene camera:** turn the camera around a group or the whole scene, the panorama background included.
 - **Model presets:** tested profiles for other checkpoints, LoRAs and ControlNets.
 - **Rendered option tiles** in the character creator, replacing the drawn icons.
 
 ## License
 
 [GPL-3.0](LICENSE), like ComfyUI. The models are not part of this repository and keep their own licenses.
+
+Third-party artwork (icons) keeps its own license: see [CREDITS.md](CREDITS.md).
+
+Render by Fahad Hashmi from <a href="https://thenounproject.com/browse/icons/term/render/" target="_blank" title="Render Icons">Noun Project</a> (CC BY 3.0), adapted (cube and arrow redrawn)

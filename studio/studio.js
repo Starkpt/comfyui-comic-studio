@@ -108,7 +108,7 @@
     bank: null, loc: null, scale: null, plate: null,
     view: { z: 1, x: 0, y: 0 },
     layers: [],                 // [{id, type:'plate'|'character', ...}]  index 0 = bottom
-    sel: null, tool: "move", pick: null,
+    sel: null, multi: new Set(), tool: "move", pick: null,   // multi: more selected layers besides sel (BACKLOG 34)
     autoDepth: true, mouse: null, drag: null, spaceDown: false, dpi: 300,
     brush: 40, erase: false,          // inpaint brush (screen px at 100%), eraser toggle
   };
@@ -234,7 +234,7 @@
 
   async function openPanel(id) {
     storePanel();
-    S.loading = true; S.panelId = id; S.sel = null; S.layers = [];
+    S.loading = true; S.panelId = id; S.sel = null; S.multi.clear(); S.layers = [];
     let noLoc = false;
     const p = curPanel(), loc = p.loc && S.bank.locations.find((l) => l.id === p.loc.id && !l.asset_only) ? p.loc : null;
     try {
@@ -497,6 +497,7 @@
   }
   function angleOf(l) {                      // bucket used for the render (tags + pose strength), see recipes.ANGLES
     if (l.type === "pair" || l.type === "crowd") return "";
+    if (l.cam && l.cam.el !== "auto" && l.cam.el != null) return CAM_EL_ANGLE[l.cam.el] || "";   // set by hand (camera gizmo)
     const a = viewAngle(l);
     return a >= 50 ? "above_steep" : a >= 20 ? "above" : a <= -40 ? "below_steep" : a <= -15 ? "below" : "";
   }
@@ -660,7 +661,8 @@
     const g = { id: uid++, type: "group", name: name || `Group ${S.layers.filter((x) => x.type === "group").length + 1}`, visible: true, locked: false, open: true };
     S.layers.push(g); return g;
   }
-  function groupBase(g) { return membersOf(g).map((m) => m.single ? { m, f0: { ...m.figures[0] }, x: m.figures[0].x, y: m.figures[0].y }
+  function groupBase(g) { return baseOf(membersOf(g)); }
+  function baseOf(ms) { return ms.map((m) => m.single ? { m, f0: { ...m.figures[0] }, x: m.figures[0].x, y: m.figures[0].y }
     : { m, x: m.x, y: m.y, h: m.h, region: m.region ? m.region.slice() : null }); }
   function placePerson(b, x, y) {               // a split crowd's person at feet (x, y), size from the floor depth
     const bp = b.f0.body_px * bodyPx(y) / bodyPx(b.f0.y);
@@ -693,9 +695,91 @@
     const crowds = S.layers.filter((l) => l.type === "crowd");     // background extras: always behind the characters
     const rest = S.layers.filter((l) => (l.type === "character" || l.type === "pair"));
     if (S.autoDepth) rest.sort((a, b) => a.y - b.y);   // higher on the floor = farther = drawn first
-    return plate.concat(crowds, rest, panels);
+    const blanks = S.layers.filter((l) => l.type === "blank");     // empty layers (prompt areas will draw on them, BACKLOG 35)
+    return plate.concat(crowds, rest, panels, blanks);
+  }
+  // ---------- multi-select (BACKLOG 34): S.sel = the main one (its properties), S.multi = the others ----------
+  const selList = () => [...new Set([S.sel, ...S.multi])].map((id) => S.layers.find((x) => x.id === id)).filter(Boolean);
+  function toggleSel(id) {
+    if (id === S.sel) { const nx = [...S.multi][0]; S.sel = nx != null ? nx : null; S.multi.delete(nx); }
+    else if (S.multi.has(id)) S.multi.delete(id);
+    else if (S.sel == null || (S.layers.find((x) => x.id === S.sel) || {}).type === "plate") S.sel = id;
+    else S.multi.add(id);
+  }
+  function rangeSel(ids, id) {                  // ids = the rows as listed; from the main selection to id
+    const a = ids.indexOf(S.sel), b = ids.indexOf(id);
+    if (a < 0 || b < 0) { S.sel = id; S.multi.clear(); return; }
+    S.multi = new Set(ids.slice(Math.min(a, b), Math.max(a, b) + 1).filter((x) => x !== S.sel &&
+      (S.layers.find((y) => y.id === x) || {}).type !== "plate"));
+  }
+  const movable = (l) => (l.type === "character" || l.type === "pair" || l.type === "crowd") && shown(l) && !lockedOf(l);
+  function selMovers() {                        // selected figures + the members of selected groups
+    const out = new Set();
+    for (const l of selList()) (l.type === "group" ? membersOf(l) : [l]).filter(movable).forEach((m) => out.add(m));
+    return [...out];
+  }
+  function newBlank() {
+    const n = S.layers.filter((x) => x.type === "blank").length + 1;
+    const l = { id: uid++, type: "blank", name: `Layer ${n}`, visible: true, locked: false };
+    S.layers.push(l); S.sel = l.id; S.multi.clear(); renderLayers(); renderProps(); draw(); save();
+    status(`Added "${l.name}": an empty layer. Prompt areas (coming) will draw on it.`);
+  }
+  function cloneLayer(l, dx) {
+    const { img, job, mask, _tint, maskUsed, fixJob, err, preview, _pkey, ...keep } = l;
+    const c = JSON.parse(JSON.stringify(keep));
+    c.id = uid++; c.name = `${l.name} copy`;
+    if (c.type === "character") { c.x += dx; c.seat = null; c.wall = null; }
+    if (c.type === "crowd" && c.single && c.figures) { c.figures = c.figures.map((f) => ({ ...f, x: f.x + dx })); c.region = personRect(c); }
+    else if (c.type === "crowd") { c.region = c.region.map((v, i) => (i % 2 === 0 ? v + dx : v)); c.imgUrl = null; delete c.history; }   // whole crowd: render it again
+    S.layers.push(c);
+    if (c.imgUrl) loadLayerImage(c, c.imgUrl).then(() => { if (c.type === "crowd" && c.single) bakeMove(c); }).catch(() => {});
+    if (c.type === "crowd" && !c.single) crowdPreview(c);
+    return c;
+  }
+  const dupOk = (l) => (l.type === "character" && !l.pairedIn) || l.type === "crowd" || l.type === "blank" || l.type === "group";
+  function duplicateSel() {
+    const ls = selList().filter(dupOk), dx = Math.round(S.scale.width * 0.05), made = [];
+    const skipped = selList().length - ls.length;
+    if (!ls.length) { status("Duplicate works on characters, people, crowds, empty layers and groups (not the location, pairs or panels)."); return; }
+    for (const l of ls) {
+      if (l.type === "group") {
+        const g = newGroup(`${l.name} copy`);
+        membersOf(l).filter(dupOk).forEach((m) => { const c = cloneLayer(m, dx); c.group = g.id; });
+        made.push(g);
+      } else { const c = cloneLayer(l, dx); if (selList().some((x) => x.type === "group" && x.id === l.group)) delete c.group; made.push(c); }
+    }
+    S.sel = made[0].id; S.multi = new Set(made.slice(1).map((x) => x.id));
+    renderLayers(); renderProps(); draw(); save();
+    status(`Duplicated ${made.length} layer${made.length > 1 ? "s" : ""}${skipped ? ` (${skipped} skipped: the location, pairs and panels can't be duplicated)` : ""}.`);
+  }
+  function groupSel() {
+    const ms = new Set();
+    for (const l of selList()) (l.type === "group" ? membersOf(l) : [l]).filter((m) => (isFigure(m) && !m.pairedIn) || m.type === "blank").forEach((m) => ms.add(m));
+    if (!ms.size) { status("Select characters, people, crowds or empty layers to group."); return; }
+    const name = prompt("Name of the new group:", `Group ${S.layers.filter((x) => x.type === "group").length + 1}`);
+    if (!name) return;
+    const old = selList().filter((x) => x.type === "group");
+    const g = newGroup(name.trim()); ms.forEach((m) => (m.group = g.id));
+    S.layers = S.layers.filter((x) => !(x.type === "group" && old.includes(x) && !membersOf(x).length));   // emptied groups go
+    S.sel = g.id; S.multi.clear(); renderLayers(); renderProps(); draw(); save();
+  }
+  function multiProps() {
+    const ls = selList();
+    $("props").innerHTML = `<div class="kv"><b>${ls.length} layers selected</b></div>
+      ${ls.map((l) => `<div class="row msel-row">${layerIcon(l)}<span class="gm" data-id="${l.id}" style="cursor:pointer;text-decoration:underline">${esc(l.name)}</span>
+        <button class="mOut mini" data-id="${l.id}" title="Take it out of the selection">Deselect</button></div>`).join("")}
+      <div class="btns"><button id="mGroup" title="Put them in a new group">Group</button><button id="mDup" title="Copies next to the originals">Duplicate</button>
+        <button class="danger" id="mDel">Delete</button></div>
+      <p class="note">Ctrl+click (Cmd on Mac) adds or removes a layer; Shift+click in the list selects a range. Drag any of them on
+        the canvas to move them together. Click one name to edit only that layer.</p>`;
+    document.querySelectorAll("#props .gm").forEach((el) => (el.onclick = () => { S.sel = +el.dataset.id; S.multi.clear(); renderLayers(); renderProps(); draw(); }));
+    document.querySelectorAll("#props .mOut").forEach((b) => (b.onclick = () => { toggleSel(+b.dataset.id); renderLayers(); renderProps(); draw(); }));
+    $("mGroup").onclick = groupSel; $("mDup").onclick = duplicateSel; $("mDel").onclick = () => deleteSel();
   }
 
+  // Render icon = studio/icons/render.svg used as a stencil (CSS .ic-render); edit that file to change it.
+  // Adapted from "Render" by Fahad Hashmi from Noun Project (CC BY 3.0): credits in CREDITS.md
+  const RENDER_IC = `<span class="ic-render" aria-hidden="true"></span>`;
   const EYE = `<svg viewBox="0 0 24 24"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/></svg>`;
   const LOCK = `<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>`;
   // Layer type icons (BACKLOG 41): one table keyed by kind; a new layer / asset type only adds an entry here
@@ -758,7 +842,7 @@
       if (sl && sl.type !== "plate" && sl.type !== "group") {
         const fig = isFigure(sl), what = sl.type === "pair" ? "Unpair" : "Delete";
         fl.innerHTML = `<span class="fin-name" title="${esc(sl.name)}">${esc(sl.name)}</span>
-          ${fig ? `<button id="finRender" ${sl.job ? "disabled" : ""} title="Render the selected layer (new image, same settings)">${sl.job ? "Rendering..." : sl.img ? "Re-render" : "Render"}</button>` : ""}
+          ${fig ? `<button id="finRender" ${sl.job ? "disabled" : ""} title="Render the selected layer (new image, same settings)">${RENDER_IC}${sl.job ? "Rendering..." : sl.img ? "Re-render" : "Render"}</button>` : ""}
           <button class="danger" id="finDel" title="${what} the selected layer">${what}</button>`;
         fl.hidden = false;
         if ($("finRender")) $("finRender").onclick = () => renderLayer(sl);
@@ -801,14 +885,20 @@
         <span class="eye ${g.visible ? "" : "off"}" data-act="eye" title="Show / hide the whole group">${EYE}</span>
         <span class="lock ${g.locked ? "on" : ""}" data-act="lock" title="Lock / unlock the whole group">${g.locked ? LOCK : UNLOCK}</span>
       </div>`;
-    $("layers").innerHTML = rows.map((l) => l.type === "group" ? groupRow(l) : `
-      <div class="layer ${S.sel === l.id ? "sel" : ""} ${groupOf(l) ? "member" : ""}" data-id="${l.id}">
+    const nSel = selList().filter((x) => x.type !== "plate").length;
+    const tools = `<div class="ltools">
+      <button id="lNew" title="New empty layer (prompt areas will draw on it)">+ New</button>
+      <button id="lDup" ${nSel ? "" : "disabled"} title="Duplicate the selected layer(s)">Duplicate</button>
+      <button id="lDel" class="danger" ${nSel ? "" : "disabled"} title="Delete the selected layer(s) (Delete key)">Delete</button>
+      <span class="grow"></span>${nSel > 1 ? `<span class="kv">${nSel} selected</span>` : ""}</div>`;
+    $("layers").innerHTML = tools + rows.map((l) => l.type === "group" ? groupRow(l).replace('class="layer group ', `class="layer group ${S.multi.has(l.id) ? "msel" : ""} `) : `
+      <div class="layer ${S.sel === l.id ? "sel" : ""} ${S.multi.has(l.id) ? "msel" : ""} ${groupOf(l) ? "member" : ""}" data-id="${l.id}">
         ${layerIcon(l)}
         <span class="thumb" style="background:${thumbOf(l)}"></span>
         <span class="name" title="${esc(l.name)}">${esc(l.name)}</span>
         ${l.type === "character" ? `<span class="flip ${l.flip ? "on" : ""}" data-act="flip" title="Flip left / right${l.flip ? " (flipped)" : ""}">${FLIP}</span>` : ""}
         ${isFigure(l) ? `<button class="lr ${needsRender(l) ? "todo" : ""}" data-act="render" ${l.job ? "disabled" : ""}
-          title="${l.job ? "Rendering..." : needsRender(l) ? "New or changed: render it" : "Render again (new image, same settings)"}">${l.job ? "..." : "Render"}</button>` : ""}
+          title="${l.job ? "Rendering..." : needsRender(l) ? "New or changed: render it" : "Render again (new image, same settings)"}" aria-label="Render">${l.job ? "..." : RENDER_IC}</button>` : ""}
         <span class="eye ${l.visible ? "" : "off"}" data-act="eye" title="Show / hide">${EYE}</span>
         <span class="lock ${l.locked ? "on" : ""}" ${l.type === "plate" ? 'title="The plate is always locked"' : 'data-act="lock" title="Lock / unlock (a locked layer cannot be dragged)"'}>${l.locked ? LOCK : UNLOCK}</span>
       </div>`).join("") + `<p class="note">${S.autoDepth ? "Auto depth: nearer characters are drawn in front." : ""}</p>`;
@@ -819,9 +909,12 @@
       if (act && act.act === "fold") { l.open = !l.open; save(); renderLayers(); return; }
       if (act && act.act === "eye") { l.visible = !l.visible; save(); }
       else if (act && act.act === "lock") { l.locked = !l.locked; save(); }
-      else S.sel = l.id;
+      else if (e.ctrlKey || e.metaKey) toggleSel(l.id);
+      else if (e.shiftKey && S.sel != null) rangeSel(rows.map((x) => x.id), l.id);
+      else { S.sel = l.id; S.multi.clear(); }
       renderLayers(); renderProps(); draw();
     });
+    $("lNew").onclick = newBlank; $("lDup").onclick = duplicateSel; $("lDel").onclick = () => deleteSel();
   }
 
   const EDIT_CHIPS = [
@@ -1250,7 +1343,143 @@
     if ($("fxPick")) $("fxPick").onclick = () => { S.fxPick = S.fxPick === l.id ? null : l.id; renderProps(); };
     $("fxGo").onclick = () => makeFx(l.fxOf ? (S.layers.find((x) => x.id === l.fxOf) || l) : l);
   }
+  // ---------- camera gizmo (BACKLOG 45): where the camera stands around a character ----------
+  // az 0-7 = front, then clockwise seen from above toward the character's right (recipes.TURN_KIND / TURN_AZ);
+  // el "auto" (from the location camera) or -30 / 0 / 30 / 60 degrees (the multiple-angles LoRA's heights).
+  const CAM_AZ = ["Front", "Three-quarter, facing right", "Profile, facing right", "Back three-quarter, facing right", "Back",
+    "Back three-quarter, facing left", "Profile, facing left", "Three-quarter, facing left"];       // facing = on the picture
+  const CAM_EL = [["auto", "Auto (location camera)"], [-30, "Low angle (from below)"], [0, "Eye level"], [30, "Elevated"], [60, "High angle (from above)"]];
+  const CAM_EL_ANGLE = { "-30": "below", 0: "", 30: "above", 60: "above_steep" };
+  const GZ_OA = 35, GZ_OE = 30;              // the gizmo's own viewpoint (azimuth, elevation)
+  const STAND_AZ = { standing_front: 0, standing_three_quarter_right: 1, standing_side_right: 2, standing_back: 4, standing_side: 6, standing_three_quarter: 7 };
+  function camOf(l) {
+    return l.cam || { az: l.face === "right" ? 1 : l.face === "left" ? 7 : 0, el: "auto" };
+  }
+  function setCam(l, c) {                    // keeps the old face field in step (canvas arrow, older code paths)
+    l.cam = { az: ((c.az % 8) + 8) % 8, el: c.el };
+    l.face = l.cam.az >= 1 && l.cam.az <= 3 ? "right" : l.cam.az >= 5 ? "left" : "none";
+  }
+  function camUi(l) {
+    const c = camOf(l);
+    return `<div class="row stack"><span>Camera</span><canvas id="pCamG" class="cam-gizmo" width="560" height="300"
+        title="Drag sideways to walk the camera around, up / down to raise or lower it. Click a dot on the ring to jump there."></canvas></div>
+      <div class="row"><span>Direction</span><select id="pCamAz">${CAM_AZ.map((t, i) => `<option value="${i}" ${i === c.az ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      <div class="row"><span>Height</span><select id="pCamEl">${CAM_EL.map(([v, t]) => `<option value="${v}" ${String(v) === String(c.el) ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      ${[3, 4, 5].includes(c.az) ? `<div class="row"><span>Soften body</span><label class="chk" title="Back views: less definition of the bottom and inner thighs (negative tags). Re-render to apply."><input type="checkbox" id="pCamSoft" ${l.softBack === false ? "" : "checked"}>
+        less bottom / thigh detail</label></div>` : ""}
+      ${l.img && !l.single ? `<div class="btns"><button id="pCamTurn" ${l.job ? "disabled" : ""} title="Qwen-Image-Edit + the multiple-angles LoRA: the same render (face, outfit, colors) seen from the camera set above; about 1.5 min">Turn this render to the camera</button></div>
+      <p class="note">Re-render draws the character again in this direction (new picture). <b>Turn</b> keeps this exact
+        render and moves the camera around it; the result becomes a new version.</p>` : ""}`;
+  }
+  function turnRender(l) {                  // BACKLOG 45: recipes.turn_layer (multiple-angles LoRA)
+    const c = camOf(l), q = new URLSearchParams(l.imgUrl.split("?")[1] || "");
+    const el = c.el === "auto" ? [-30, 0, 30, 60].reduce((a, b) => (Math.abs(b - viewAngle(l)) < Math.abs(a - viewAngle(l)) ? b : a)) : +c.el;
+    renderLayer(l, { edit: `turn: ${CAM_AZ[c.az].toLowerCase()}${el ? `, ${el > 0 ? "from above" : "from below"}` : ""}`,
+      recipe: ["turn_layer", { subfolder: q.get("subfolder"), filename: q.get("filename"), az: c.az, el, dist: "wide",
+        seed: Math.floor(Math.random() * 1e9) }] });
+  }
+  function gizmoDraw(cv, az, el, auto) {     // az, el in degrees (continuous while dragging)
+    const g = cv.getContext("2d"), W = cv.width, H = cv.height, R = 1.5, rad = Math.PI / 180;
+    g.clearRect(0, 0, W, H);
+    const view = (oa, oe, cx, cy, s, y0 = 0) => (p) => {   // observer at azimuth oa / elevation oe, looking at height y0
+      const a = oa * rad, e = oe * rad, py = p[1] - y0;
+      const x1 = p[0] * Math.cos(a) + p[2] * Math.sin(a), z1 = -p[0] * Math.sin(a) + p[2] * Math.cos(a);
+      const y2 = py * Math.cos(e) - z1 * Math.sin(e), z2 = py * Math.sin(e) + z1 * Math.cos(e);
+      const f = 7 / (7 - z2);
+      return [cx + x1 * s * f, cy - y2 * s * f, z2];
+    };
+    const camPos = (a, e, r) => [-Math.sin(a * rad) * Math.cos(e * rad) * r, 0.9 + Math.sin(e * rad) * r, Math.cos(a * rad) * Math.cos(e * rad) * r];
+    const line = (P, a, b, col, w) => { const p = P(a), q = P(b); g.strokeStyle = col; g.lineWidth = w; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke(); };
+    const figure = (P, k) => {               // simple figure facing +z: body grey, face / chest / toes orange
+      const body = "#d8dce4", front = "#ffb454";
+      const segs = [[[-0.1, 0.9, 0], [-0.12, 0.05, 0], 13], [[0.1, 0.9, 0], [0.12, 0.05, 0], 13],
+        [[-0.12, 0.03, 0], [-0.12, 0.03, 0.16], 10], [[0.12, 0.03, 0], [0.12, 0.03, 0.16], 10],
+        [[0, 0.92, 0], [0, 1.38, 0], 30], [[-0.2, 1.38, 0], [0.2, 1.38, 0], 13],
+        [[-0.21, 1.38, 0], [-0.27, 0.88, 0.03], 10], [[0.21, 1.38, 0], [0.27, 0.88, 0.03], 10]];
+      const mid = (s2) => P([(s2[0][0] + s2[1][0]) / 2, (s2[0][1] + s2[1][1]) / 2, (s2[0][2] + s2[1][2]) / 2])[2];
+      g.lineCap = "round";
+      segs.sort((x, y) => mid(x) - mid(y)).forEach(([a, b, w]) => line(P, a, b, body, w * k));
+      const c1 = P([0, 1.18, 0.06]), c2 = P([0, 1.18, 0.2]);
+      if (c2[2] > c1[2]) { g.strokeStyle = front; g.lineWidth = 9 * k; g.beginPath(); g.moveTo(c1[0], c1[1]); g.lineTo(c2[0], c2[1]); g.stroke(); }
+      const h = P([0, 1.58, 0]), n = P([0, 1.58, 0.15]), hr = 23 * k;
+      g.fillStyle = body; g.beginPath(); g.arc(h[0], h[1], hr, 0, 7); g.fill();
+      if (n[2] > h[2] - 0.03) { g.fillStyle = front; g.beginPath(); g.arc(h[0] + (n[0] - h[0]) * 0.9, h[1] + (n[1] - h[1]) * 0.9, 8 * k, 0, 7); g.fill(); }
+      g.lineCap = "butt";
+    };
+    // main view: from front-right of the screen, above
+    const P = view(GZ_OA, GZ_OE, W * 0.36, H * 0.74, H * 0.26);
+    g.strokeStyle = "#3a3f48"; g.lineWidth = 2; g.beginPath();
+    for (let i = 0; i <= 64; i++) { const t = i / 64 * 2 * Math.PI, q = P([Math.sin(t) * R, 0, Math.cos(t) * R]); i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]); }
+    g.stroke();
+    const snap = Math.round(az / 45);
+    for (let i = 0; i < 8; i++) {
+      const q = P(camPos(i * 45, 0, R).map((v, j) => (j === 1 ? 0 : v)));
+      g.fillStyle = ((snap % 8) + 8) % 8 === i ? "#ffb454" : "#59606b"; g.beginPath(); g.arc(q[0], q[1], i % 2 ? 6 : 8, 0, 7); g.fill();
+    }
+    const cp = camPos(az, el, R), foot = [cp[0], 0, cp[2]];
+    const drawCam = () => {
+      g.setLineDash([6, 6]); line(P, foot, cp, "#59606b", 2); g.setLineDash([]);
+      line(P, cp, [0, 0.9, 0], auto ? "#7aa2f7" : "#ffb454", 2);
+      const q = P(cp); g.fillStyle = auto ? "#7aa2f7" : "#ffb454"; g.fillRect(q[0] - 11, q[1] - 8, 22, 16);
+      g.fillStyle = "#15171b"; g.beginPath(); g.arc(q[0], q[1], 4.5, 0, 7); g.fill();
+    };
+    const camBehind = P(cp)[2] < P([0, 0.9, 0])[2];
+    if (camBehind) drawCam();
+    figure(P, 1);
+    if (!camBehind) drawCam();
+    // inset: what the camera sees
+    const iw = W * 0.26, ih = H * 0.82, ix = W - iw - 10, iy = 8;
+    g.fillStyle = "#0e1013"; g.fillRect(ix, iy, iw, ih); g.strokeStyle = "#3a3f48"; g.lineWidth = 2; g.strokeRect(ix, iy, iw, ih);
+    g.save(); g.beginPath(); g.rect(ix, iy, iw, ih); g.clip();
+    figure(view(az, el, ix + iw / 2, iy + ih * 0.5, ih * 0.44, 0.85), 0.7);
+    g.restore();
+    g.fillStyle = "#8b919c"; g.font = "18px sans-serif"; g.fillText("camera view", ix + 6, iy + ih + 22);
+  }
+  function wireCamUi(l, upd) {
+    const cv = $("pCamG"); if (!cv) return;
+    const c = camOf(l), elNum = (v) => (v === "auto" ? Math.max(-30, Math.min(60, viewAngle(l))) : +v);
+    let az = c.az * 45, el = elNum(c.el), auto = c.el === "auto", drag = null;
+    const paint = () => gizmoDraw(cv, az, el, auto);
+    paint();
+    const commit = (nc) => { setCam(l, nc); renderProps(); renderLayers(); draw(); save(); };
+    cv.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, az, el, moved: false }; cv.setPointerCapture(e.pointerId); };
+    cv.onpointermove = (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+      az = drag.az - dx * 1.2;
+      if (Math.abs(dy) > 6 || !auto) { auto = false; el = Math.max(-30, Math.min(60, drag.el - dy * 0.6)); }
+      paint();
+    };
+    cv.onpointerup = (e) => {
+      if (!drag) return;
+      const d = drag; drag = null;
+      if (!d.moved) {                         // click: nearest ring dot
+        const b = cv.getBoundingClientRect(), k = cv.width / b.width, mx = (e.clientX - b.left) * k, my = (e.clientY - b.top) * k;
+        const W = cv.width, H = cv.height, a0 = GZ_OA * Math.PI / 180, e0 = GZ_OE * Math.PI / 180;
+        let best = null;
+        for (let i = 0; i < 8; i++) {
+          const t = i * 45 * Math.PI / 180, p = [-Math.sin(t) * 1.5, 0, Math.cos(t) * 1.5];
+          const x1 = p[0] * Math.cos(a0) + p[2] * Math.sin(a0), z1 = -p[0] * Math.sin(a0) + p[2] * Math.cos(a0);
+          const y2 = -z1 * Math.sin(e0), z2 = z1 * Math.cos(e0), f = 7 / (7 - z2);
+          const sx = W * 0.36 + x1 * H * 0.26 * f, sy = H * 0.74 - y2 * H * 0.26 * f, dd = Math.hypot(sx - mx, sy - my);
+          if (!best || dd < best.d) best = { i, d: dd };
+        }
+        if (best && best.d < 30) commit({ az: best.i, el: c.el });
+        return;
+      }
+      const snapEl = auto ? "auto" : [-30, 0, 30, 60].reduce((a, b) => (Math.abs(b - el) < Math.abs(a - el) ? b : a));
+      commit({ az: Math.round(az / 45), el: snapEl });
+    };
+    $("pCamAz").onchange = (e) => commit({ az: +e.target.value, el: camOf(l).el });
+    $("pCamEl").onchange = (e) => commit({ az: camOf(l).az, el: e.target.value === "auto" ? "auto" : +e.target.value });
+    if ($("pCamSoft")) $("pCamSoft").onchange = (e) => { if (e.target.checked) delete l.softBack; else l.softBack = false; renderProps(); renderLayers(); draw(); save(); };
+    if ($("pCamTurn")) $("pCamTurn").onclick = () => { if (!l.cam) setCam(l, camOf(l)); turnRender(l); };
+  }
+
   function angleKv(l) {
+    if (l.cam && l.cam.el !== "auto" && l.cam.el != null) { const k = angleOf(l);
+      return `<div class="kv">Camera height <b>set by hand</b>: ${k ? ANGLE_LABEL[k] : "eye level"}. Height = Auto follows the location camera again.</div>`; }
     if (!S.scale || !S.scale.camera) return "";
     const a = viewAngle(l), k = angleOf(l);
     return `<div class="kv">Camera sees them <b>${k ? ANGLE_LABEL[k] : "about level"}</b> (${a >= 0 ? "+" : ""}${a.toFixed(0)}&deg;)${k ? ": rendered with that angle" : ""}.</div>`;
@@ -1307,6 +1536,7 @@
   function renderProps() {
     renderFinish();
     if (!S.project) { $("props").innerHTML = ""; return; }
+    if (S.mode !== "page" && selList().length > 1) return multiProps();
     renderPropsInner();
     if (S.mode === "page") return;
     const l = S.layers.find((x) => x.id === S.sel);
@@ -1360,6 +1590,13 @@
     if (l && l.type === "group") return;
     if (l && (l.type === "character" || l.type === "pair")) S.lastFig = l.id;
     if (!l) { $("props").innerHTML = `<p class="note">Select a layer.</p>`; return; }
+    if (l.type === "blank") {
+      $("props").innerHTML = `<div class="row"><span>Name</span><input id="bName" value="${esc(l.name)}"></div>
+        <p class="note">An empty, transparent layer. It doesn't show anything yet: prompt areas (regions with their own prompt)
+          will be drawn on it. It can be named, hidden, locked, grouped, duplicated and deleted.</p>`;
+      $("bName").onchange = (e) => { l.name = e.target.value.trim() || l.name; renderLayers(); save(); };
+      return;
+    }
     if (l.type === "panel") {
       const onCanvas = [...new Set(S.layers.filter((x) => x.type === "character" && !x.creature).map((x) => x.charId))];
       const fx = l.fix || (l.fix = { prompt: "", character: "", denoise: 0.75 });
@@ -1570,8 +1807,7 @@
       ${""/* Colors field removed 2026-12-06 (a better color control is planned: BACKLOG 39); saved l.colors still render */}
       <hr class="psep">
       <div class="row"><span>Pose</span><span><select id="pPose">${poses}</select> <button id="pPoseGal" title="All poses as pictures: groups, favourites, search">Gallery...</button> <button id="pPoseImg" title="Take the pose from any picture (photo, manga page, screenshot)">From picture...</button></span></div>
-      <div class="row"><span>Face toward</span><select id="pFace">${["none", "left", "right"].map((v) =>
-        `<option ${v === l.face ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      ${camUi(l)}
       ${wallList().length ? `<div class="row"><span>Against wall</span><select id="pWall"><option value="">-</option>${wallList().map((w) =>
         `<option value="${w.id}" ${l.wall === w.id ? "selected" : ""}>${esc(w.side)} wall</option>`).join("")}</select></div>` : ""}
       ${objOn() ? `<div class="row"><span>Behind objects</span><label class="chk"><input type="checkbox" id="pOcc" ${l.occlude === false ? "" : "checked"}>
@@ -1605,10 +1841,10 @@
       if ((l.colors || "").split(",").some((x) => x.includes("=") && !(x.split("=")[0].trim() in sl))) l.colors = "";
       setTimeout(renderProps, 0);
     });
-    $("pPose").onchange = upd((t) => (l.pose = t.value));
+    $("pPose").onchange = upd((t) => { l.pose = t.value; if (t.value in STAND_AZ) setCam(l, { az: STAND_AZ[t.value], el: camOf(l).el }); });
     $("pPoseImg").onclick = () => poseFromPicture(l);
     $("pPoseGal").onclick = () => poseGallery(l);
-    $("pFace").onchange = upd((t) => (l.face = t.value));
+    wireCamUi(l, upd);
     if ($("pWall")) $("pWall").onchange = upd((t) => {
       const sn = t.value ? wallSnap(l.x, l.y, t.value) : null;
       if (sn) { l.x = sn.q[0]; l.y = sn.q[1]; }
@@ -1637,6 +1873,7 @@
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; Object.assign(l, { outfit: h.spec.outfit, colors: h.spec.colors, pose: h.spec.pose,
         face: h.spec.face, seed: h.spec.seed, tags: h.spec.tags });
+      if (h.spec.turn != null) setCam(l, { az: h.spec.turn, el: camOf(l).el });
       if (h.spec.composed) { l.outfitMode = "composed"; l.composed = h.spec.composed.map((p) => ({ ...p })); } else delete l.outfitMode;
       renderProps(); renderLayers(); draw(); save();
     });
@@ -2056,7 +2293,7 @@
       mg.fillStyle = "#333"; mg.fillRect(0, 0, w, h);
       if (S.plate) mg.drawImage(S.plate, 0, 0, w, h);
       for (const l of orderedLayers()) {
-        if (!shown(l) || l.type === "plate") continue;
+        if (!shown(l) || l.type === "plate" || l.type === "blank") continue;
         if (l.type === "panel") { if (l.img) { const pr = panelRect(l); mg.drawImage(l.img, pr.x * k, pr.y * k, pr.w * k, pr.h * k); } continue; }
         if (l.type === "crowd") {
           if (l.img) { mg.drawImage(l.img, 0, 0, w, h); continue; }
@@ -2099,7 +2336,7 @@
     for (const l of orderedLayers()) {
       if (!shown(l)) continue;
       if (l.type === "plate" && S.plate) ctx.drawImage(S.plate, ox, oy, W, H);
-      const on = l.id === S.sel || (l.group && l.group === S.sel);      // a selected group highlights its members
+      const on = l.id === S.sel || S.multi.has(l.id) || (l.group && (l.group === S.sel || S.multi.has(l.group)));   // selected groups highlight their members
       if (l.type === "character" || l.type === "pair") { drawFigure(l, on); drawOccluders(l, figRects(l)); }
       if (l.type === "crowd") { drawCrowd(l, on, ox, oy, W, H); if (!(S.drag && S.drag.layer === l)) drawOccluders(l, figRects(l)); }
       if (l.type === "panel" && l.img) {
@@ -2559,11 +2796,11 @@
     : l.type === "crowd" ? { region: l.region.map((v) => Math.round(v)), count: l.count, style: l.style,
       facing: l.facing, groups: l.groups, seed: l.seed }
     : l.type === "pair" ? { pair: l.pair, a: l.a, b: l.b, seed: l.seed }
-    : { outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face, seed: l.seed, tags: l.tags || "",
+    : { outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face, ...(l.cam ? { turn: l.cam.az } : {}), ...(l.softBack === false ? { soft: false } : {}), seed: l.seed, tags: l.tags || "",
         items: l.items == null ? "(inventory)" : l.items, ...(angleOf(l) ? { angle: angleOf(l) } : {}), ...(l.cpose ? { cpose: l.cpose } : {}),
         ...(composedOn(l) ? { composed: composedParts(l) } : {}) };
   const stale = (l) => { if (!l.renderedSpec) return false; const { edit, ...r } = l.renderedSpec; return JSON.stringify(specOf(l)) !== JSON.stringify(r); };
-  const thumbOf = (l) => l.type === "plate" ? "#555" : l.type === "panel" ? `#333 url('${l.imgUrl}') center/cover` : l.imgUrl ? `#333 url('${l.imgUrl}') center/contain no-repeat` : l.type === "crowd" ? "#8a8f98" : colorOf(l.charId);
+  const thumbOf = (l) => l.type === "plate" ? "#555" : l.type === "blank" ? "repeating-conic-gradient(#4a4d55 0 25%, #33363c 0 50%) 0 0 / 8px 8px" : l.type === "panel" ? `#333 url('${l.imgUrl}') center/cover` : l.imgUrl ? `#333 url('${l.imgUrl}') center/contain no-repeat` : l.type === "crowd" ? "#8a8f98" : colorOf(l.charId);
 
   function jobText(l) {
     if (l.job) return l.job.msg || "queued";
@@ -2613,7 +2850,7 @@
         ? ["pair_layer", { pair: l.pair, seed: l.seed, a: { ...l.a, character: l.a.charId }, b: { ...l.b, character: l.b.charId } }]
         : l.creature ? ["creature_layer", { creature: l.creature, seed: l.seed, tags: l.tags || "", angle: angleOf(l), pose: l.cpose || "" }]
         : ["character_layer", { character: l.charId, outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face,
-            seed: l.seed, tags: l.tags || "", items: l.items == null ? "(inventory)" : l.items, angle: angleOf(l),
+            ...(l.cam ? { turn: l.cam.az } : {}), ...(l.softBack === false ? { soft: false } : {}), seed: l.seed, tags: l.tags || "", items: l.items == null ? "(inventory)" : l.items, angle: angleOf(l),
             ...(composedOn(l) ? { composed: composedParts(l) } : {}) }];
       const rr = await fetch(`/comic/api/recipe/${rname}`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(rbody) });
@@ -2803,6 +3040,19 @@ Cancel = render them first (Render all)`)) {
       "Drag characters along the floor; they resize with depth. Wheel = zoom, Space = pan");
   }
   function deleteSel() {
+    const many = selList().filter((x) => x.type !== "plate");
+    if (many.length > 1) {
+      if (!confirm(`Delete ${many.length} layers?${many.some((x) => x.type === "pair") ? " Pairs are split back into their two characters." : ""}${many.some((x) => x.type === "group") ? " Groups are removed; their other layers stay." : ""}`)) return;
+      many.filter((x) => x.type === "pair").forEach((x) => unpair(x));
+      many.filter((x) => x.type === "group").forEach((g) => membersOf(g).forEach((m) => { if (!many.includes(m)) delete m.group; }));
+      const gone = new Set(many.filter((x) => x.type !== "pair").map((x) => x.id));
+      const hadMembers = S.layers.filter((g) => g.type === "group" && membersOf(g).length).map((g) => g.id);
+      S.layers = S.layers.filter((x) => !gone.has(x.id));
+      S.layers = S.layers.filter((g) => !(g.type === "group" && hadMembers.includes(g.id) && !membersOf(g).length));   // emptied groups go too
+      S.sel = null; S.multi.clear();
+      renderLayers(); renderProps(); draw(); save(); return;
+    }
+    S.multi.clear();
     const l = S.layers.find((x) => x.id === S.sel);
     if (!l || l.type === "plate") return;
     if (l.type === "pair") return unpair(l);
@@ -2866,6 +3116,11 @@ Cancel = render them first (Render all)`)) {
       if (Math.abs(sx - hx) < 8 && Math.abs(sy - hy) < 8) { S.drag = { size: sl }; return; }
     }
     const l = panelOn ? null : hit(px, py);
+    if (l && (e.ctrlKey || e.metaKey)) { toggleSel(l.id); renderLayers(); renderProps(); draw(); return; }   // multi-select (BACKLOG 34)
+    if (l && S.multi.size && !e.shiftKey && selMovers().includes(l)) {     // drag one of the selected: move them all
+      S.drag = { grp: { multi: true }, px, py, base: baseOf(selMovers()) }; renderLayers(); draw(); return;
+    }
+    S.multi.clear();
     const gsel = l && (sl && sl.type === "group" && l.group === sl.id ? sl : e.shiftKey ? groupOf(l) : null);
     if (gsel) {                                             // move the whole group
       S.sel = gsel.id;
@@ -2932,7 +3187,7 @@ Cancel = render them first (Render all)`)) {
     if (S.drag && S.drag.crowd) { if (S.drag.layer.single) bakeMove(S.drag.layer); else crowdPreview(S.drag.layer); renderProps(); }
     if (S.drag && S.drag.hz) { const y = S.scale.horizon_y; S.drag = null; S.hzBase = null; saveHorizon(y); return; }
     if (S.drag && S.drag.crop) { S.drag = null; renderProps(); save(); return; }
-    if (S.drag && S.drag.grp) { membersOf(S.drag.grp).filter((m) => m.type === "crowd").forEach((m) => (m.single ? bakeMove(m) : crowdPreview(m))); renderProps(); renderLayers(); save(); }
+    if (S.drag && S.drag.grp) { S.drag.base.map((b) => b.m).filter((m) => m.type === "crowd").forEach((m) => (m.single ? bakeMove(m) : crowdPreview(m))); renderProps(); renderLayers(); save(); }
     if (S.drag && S.drag.layer) { if (S.drag.layer.type === "character") seatChanged(S.drag.layer, S.drag.seat0); renderProps(); renderLayers(); save(); }
     if (S.drag && S.drag.size) { renderProps(); save(); }
     if (S.drag && S.drag.brush && S.drag.alt) S.erase = false;
@@ -3051,7 +3306,7 @@ Cancel = render them first (Render all)`)) {
   window.addEventListener("resize", () => { layoutSide(); resize(); });
 
   S.mode = "panel";
-  window.CS = { S, $, api, status, hint, save, draw, fit, renderLayers, renderProps, runRecipe, renderLayer, pictureAsView, poseGallery, bwFields, wireBwFields, BW_DEF, poseFromPicture, charBox, figurePx, previewAngle, storePanel, setTool, ctx, reloadBank, resize, esc, renderPanelList, enableReorder, moveItem, renderFinish, layerIcon, layerKind };
+  window.CS = { S, $, api, status, hint, save, draw, fit, renderLayers, renderProps, runRecipe, renderLayer, pictureAsView, poseGallery, bwFields, wireBwFields, BW_DEF, poseFromPicture, charBox, figurePx, previewAngle, storePanel, setTool, ctx, reloadBank, resize, esc, renderPanelList, enableReorder, moveItem, renderFinish, layerIcon, layerKind, gizmoDraw };
   layoutSide(); toggleMinimap(mmOn); togglePanelList(LS.get("panelList", "1") === "1"); setTool("move");
   CS.ready = init().catch((e) => { status("error: " + e.message); console.error(e); });   // nav.js waits for it
 })();

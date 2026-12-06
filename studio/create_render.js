@@ -8,7 +8,7 @@
     clothing: [["preview", "Worn"], ["flat", "Laid out"]],
     accessory: [["preview", "Close-up"]],
     item: [["preview", "Still life"]],
-    location: [["preview", "Scenery"]],
+    location: [["preview", "Scenery"], ["pano", "360° panorama"]],
     creature: [["preview", "Full body"]],
   };
   C.fresh = C.fresh || [];            // renders not kept yet: [{url, image, mode, seed, kind, id}]
@@ -40,7 +40,7 @@
     try {
       for (const f of list) {
         C.draft = await C.send("POST", "/comic/api/asset_attach", { kind: C.kind, id: C.draft.id, image: { subfolder: f.image.subfolder, filename: f.image.filename },
-          role: f.mode, seed: f.seed, main: main && f.mode !== "variant", label: f.label });
+          role: f.mode, seed: f.seed, main: main && !["variant", "pano"].includes(f.mode), label: f.label, ...(f.cam ? { cam: f.cam } : {}) });
         C.fresh.splice(C.fresh.indexOf(f), 1); C.freshSel.delete(f.url);
       }
       await C.loadAssets(); C.render();
@@ -100,8 +100,115 @@
     if (C.dirty) await C.saveDraft();
     try {
       const r = await C.send("POST", `/comic/api/asset_export_location/${C.draft.id}`);
-      C.flash(`Panel location ready (${r.path}; lightings: ${r.lightings.join(", ")}; horizon ${Math.round(r.horizon * 100)}%). Reload the page to pick it.`);
+      C.flash(`Panel location ready (${r.path}; views: ${(r.views || ["main"]).join(", ")}; lightings: ${r.lightings.join(", ")}; horizon ${Math.round(r.horizon * 100)}%). Reload the page to pick it.`);
     } catch (e) { C.flash(e.message, true); }
+  }
+
+  // ---------- 360 panorama views (BACKLOG 45; server side pipeline/panorama.py) ----------
+  // The kept panorama is shown through a live camera: drag = look around, wheel = zoom (field of view). "Make view"
+  // cuts that framing on the server (same math) and restyles it with Illustrious; kept views become Panel views.
+  const PANO_SHAPES = [["landscape", "Landscape 4:3", 4 / 3], ["wide", "Wide 16:9", 16 / 9], ["portrait", "Portrait 3:4", 3 / 4], ["square", "Square", 1]];
+  C.panoCam = C.panoCam || {};               // per asset: {file, yaw, pitch, fov, aspect, name}
+  const panoPix = {};                        // file url -> {w, h, data} (panorama pixels at 1024 x 512)
+  function panoState(D) {
+    const panos = (D.refs || []).filter((r) => r.role === "pano");
+    if (!panos.length) return null;
+    const st = C.panoCam[D.id] || (C.panoCam[D.id] = { yaw: 0, pitch: -8, fov: 80, aspect: "landscape", name: "", repaint: 0.6 });
+    if (!panos.some((r) => r.file === st.file)) st.file = panos[panos.length - 1].file;
+    return { st, panos };
+  }
+  function panoCard(D) {
+    const ps = panoState(D);
+    if (!ps) return `<h3 style="margin-top:12px">Panorama views</h3><p class="note">Render a <b>360° panorama</b> (Render card) and keep
+      it: every wall of the place in one picture. Then look around it here and make views; they all show the same place.</p>`;
+    const { st, panos } = ps, busy = !!C.jobs.pview;
+    return `<h3 style="margin-top:12px">Panorama views</h3>
+      ${panos.length > 1 ? `<div class="row"><span>Panorama</span><select id="pvFile">${panos.map((r) => `<option ${r.file === st.file ? "selected" : ""}>${esc(r.file)}</option>`).join("")}</select></div>` : ""}
+      <canvas id="pvCanvas" class="pano-view" width="640" height="${Math.round(640 / PANO_SHAPES.find((s) => s[0] === st.aspect)[2])}"
+        title="Drag to look around; mouse wheel to zoom"></canvas>
+      <div class="kv" id="pvRead">${panoRead(st)}</div>
+      <div class="row"><span>Shape</span><select id="pvShape">${PANO_SHAPES.map(([k, t]) => `<option value="${k}" ${k === st.aspect ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      <div class="row"><span>Repaint</span><span><input id="pvRepaint" class="num" inputmode="decimal" value="${st.repaint ?? 0.6}"
+        title="How much of the view is repainted in the app's style: 0.6 default; lower (0.4-0.5) keeps the panorama's shapes closer but looks more like a photo; higher invents more"> <i class="note">0.6 default · lower = closer to the panorama</i></span></div>
+      <div class="row"><span>View name</span><input id="pvName" placeholder="e.g. sofa, window, door" value="${esc(st.name)}"></div>
+      <div class="btns"><button class="primary" id="pvGo" ${busy ? "disabled" : ""}>${busy ? "..." : "Make view"}</button>
+        <button id="pvReset" title="Straight ahead, slightly down, normal lens">Reset camera</button></div>
+      ${busy ? `<div class="note" id="crJob_pview">${esc(C.jobs.pview.msg)}</div>` : ""}
+      <p class="note">Drag to look around, scroll to zoom. <b>Make view</b> cuts this framing and repaints it in the app's
+        style (about 30 s); keep it under New renders. Kept views become views of the panel location (horizon and camera
+        known exactly). The camera stands in the middle of the place: it can look anywhere but not walk around. A wide
+        lens (over 90°) stretches the edges.</p>`;
+  }
+  const panoRead = (st) => `Direction <b>${Math.round(((st.yaw % 360) + 540) % 360 - 180)}°</b> · tilt <b>${Math.round(st.pitch)}°</b> · lens <b>${Math.round(st.fov)}°</b>`;
+  function panoLoad(url) {
+    if (panoPix[url]) return Promise.resolve(panoPix[url]);
+    return new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => {
+        const w = 1024, h = 512, c = document.createElement("canvas"); c.width = w; c.height = h;
+        const g = c.getContext("2d"); g.drawImage(im, 0, 0, w, h);
+        res(panoPix[url] = { w, h, data: g.getImageData(0, 0, w, h).data });
+      };
+      im.onerror = () => rej(new Error("panorama not loaded")); im.src = url;
+    });
+  }
+  function panoPaint(cv, P, st) {            // same projection as panorama.cut_view (yaw right +, pitch up +)
+    const W = cv.width, H = cv.height, g = cv.getContext("2d"), out = g.createImageData(W, H), o = out.data;
+    const f = (W / 2) / Math.tan(st.fov * Math.PI / 360), p = st.pitch * Math.PI / 180, y = st.yaw * Math.PI / 180;
+    const cp = Math.cos(p), sp = Math.sin(p), cy = Math.cos(y), sy = Math.sin(y), TW = 2 * Math.PI;
+    for (let j = 0; j < H; j++) {
+      const vy = -(j - H / 2 + 0.5);
+      for (let i = 0; i < W; i++) {
+        const vx = i - W / 2 + 0.5, n = 1 / Math.hypot(vx, vy, f);
+        const dx = vx * n, dy0 = vy * n, dz0 = f * n;
+        const dy = dy0 * cp + dz0 * sp, dz = -dy0 * sp + dz0 * cp;           // pitch
+        const ex = dx * cy + dz * sy, ez = -dx * sy + dz * cy;               // yaw
+        const lon = Math.atan2(ex, ez), lat = Math.asin(Math.max(-1, Math.min(1, dy)));
+        const u = Math.floor(((lon / TW + 0.5) * P.w) % P.w), v = Math.min(P.h - 1, Math.max(0, Math.floor((0.5 - lat / Math.PI) * P.h)));
+        const s = (v * P.w + u) * 4, t = (j * W + i) * 4;
+        o[t] = P.data[s]; o[t + 1] = P.data[s + 1]; o[t + 2] = P.data[s + 2]; o[t + 3] = 255;
+      }
+    }
+    g.putImageData(out, 0, 0);
+  }
+  function wirePano(D) {
+    const cv = $("pvCanvas"); if (!cv) return;
+    const { st } = panoState(D), url = `/comic/api/asset_file/location/${D.id}/refs/${st.file}`;
+    let P = null, raf = 0;
+    const paint = () => { raf = 0; if (P) panoPaint(cv, P, st); const r = $("pvRead"); if (r) r.innerHTML = panoRead(st); };
+    const later = () => { if (!raf) raf = requestAnimationFrame(paint); };
+    panoLoad(url).then((x) => { P = x; paint(); }).catch((e) => C.flash(e.message, true));
+    let drag = null;
+    cv.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, yaw: st.yaw, pitch: st.pitch }; cv.setPointerCapture(e.pointerId); };
+    cv.onpointermove = (e) => {
+      if (!drag) return;
+      const k = st.fov / (cv.getBoundingClientRect().width || cv.width);   // degrees per screen pixel
+      st.yaw = drag.yaw - (e.clientX - drag.x) * k;
+      st.pitch = Math.max(-85, Math.min(85, drag.pitch + (e.clientY - drag.y) * k));
+      later();
+    };
+    cv.onpointerup = () => { drag = null; };
+    cv.onwheel = (e) => { e.preventDefault(); st.fov = Math.max(30, Math.min(120, st.fov + (e.deltaY > 0 ? 5 : -5))); later(); };
+    if ($("pvFile")) $("pvFile").onchange = (e) => { st.file = e.target.value; C.renderCenter_(); };
+    $("pvShape").onchange = (e) => { st.aspect = e.target.value; C.renderCenter_(); };
+    $("pvName").oninput = (e) => { st.name = e.target.value; };
+    $("pvRepaint").onchange = (e) => { const v = parseFloat(String(e.target.value).replace(",", ".")); st.repaint = isFinite(v) ? Math.min(0.85, Math.max(0.2, v)) : 0.6; e.target.value = st.repaint; };
+    $("pvReset").onclick = () => { Object.assign(st, { yaw: 0, pitch: -8, fov: 80 }); paint(); };
+    $("pvGo").onclick = () => panoMakeView(D, st);
+  }
+  async function panoMakeView(D, st) {
+    if (C.jobs.pview) return;
+    const cam = { yaw: +st.yaw.toFixed(2), pitch: +st.pitch.toFixed(2), fov: +st.fov.toFixed(2) }, label = (st.name || "").trim() || `view ${Math.round(((st.yaw % 360) + 360) % 360)}°`;
+    C.jobs.pview = { msg: "cutting the view..." }; C.renderCenter_();
+    try {
+      const v = await C.send("POST", "/comic/api/pano_view", { id: D.id, file: st.file, ...cam, aspect: st.aspect });
+      const seed = Math.floor(Math.random() * 1e9);
+      const r = await runJob("pano_restyle", { asset: { ...D, kind: "location" }, image: v.image, seed, denoise: st.repaint ?? 0.6 },
+        (m) => { C.jobs.pview.msg = m; const el = $("crJob_pview"); if (el) el.textContent = m; });
+      C.fresh.unshift({ ...r, mode: "view", label, repaint: st.repaint ?? 0.6, seed, cam, kind: "location", id: D.id, name: D.name });
+      st.name = "";
+    } catch (e) { C.flash("View failed: " + e.message, true); }
+    delete C.jobs.pview; C.renderCenter_();
   }
 
   // references: selection (kept per asset while it is open), delete one/many, drag to reorder
@@ -141,7 +248,7 @@
   }
   C.viewer = viewer;
   const CHECK = `<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
-  const refCap = (r) => `${esc(r.role)}${r.label ? ": " + esc(r.label) : ""}${r.seed != null ? ", seed " + r.seed : ""}`;
+  const refCap = (r) => `${esc(r.role === "pano" ? "360° panorama" : r.role)}${r.label ? ": " + esc(r.label) : ""}${r.seed != null ? ", seed " + r.seed : ""}`;
   function wireRefs(el) {
     const box = el.querySelector("#crRefs"); if (!box) return;
     const D = C.draft, sel = C.refSel, shown = D.refs.slice().reverse();
@@ -209,7 +316,7 @@
         <button class="mini" id="crFreshKeep" ${fsel.length ? "" : "disabled"}>Keep selected${fsel.length ? ` (${fsel.length})` : ""}</button>
         <button class="mini danger" id="crFreshDrop" ${fsel.length ? "" : "disabled"}>Discard selected${fsel.length ? ` (${fsel.length})` : ""}</button></h3>
         <div class="cr-imgs ${rv} cr-freshs" id="crFresh">${fresh.map((f) => {
-        const i = C.fresh.indexOf(f), cap = `${esc(f.mode)}${f.label ? ": " + esc(f.label) : ""}, seed ${f.seed}`;
+        const i = C.fresh.indexOf(f), cap = `${esc(f.mode)}${f.label ? ": " + esc(f.label) : ""}${f.repaint != null ? ", repaint " + f.repaint : ""}, seed ${f.seed}`;
         return card({ url: f.url, picked: C.freshSel.has(f.url), attrs: `data-fi="${i}"`, cap: cap + ' <i class="tag new">new</i>',
           info: `<div class="kv">not kept yet</div><div class="kv dim"></div>`,
           ctl: `<button data-keep="${i}" class="ok" title="Keep (add to references)">${CHECK}</button>
@@ -238,7 +345,8 @@
         ${["variant", "depth"].filter((m) => C.jobs[m]).map((m) => `<div class="note" id="crJob_${m}">${esc(C.jobs[m].msg)}</div>`).join("")}
         <p class="note">Variants repaint the main render with another time, weather or season while the lineart keeps the place.
           Kept variants become the lightings of the panel location. The depth map sets the horizon for the scale
-          (eye-level camera assumed); the floor is detected when Panel mode opens it.</p></div>` : ""}
+          (eye-level camera assumed); the floor is detected when Panel mode opens it.</p>
+        ${panoCard(D)}</div>` : ""}
 `;
     el.querySelectorAll("[data-m]").forEach((b) => b.onclick = () => render(b.dataset.m));
     el.querySelectorAll("[data-main]").forEach((b) => b.onclick = () => setMain(b.dataset.main));
@@ -269,6 +377,7 @@
     if ($("crVarGo")) $("crVarGo").onclick = () => variant($("crVar").value, $("crVar").selectedOptions[0].textContent);
     if ($("crDepth")) $("crDepth").onclick = depth;
     if ($("crLocExport")) $("crLocExport").onclick = exportLoc;
+    if (k === "location" && D.id) wirePano(D);
     if (C.renderTrain) C.renderTrain($("crTrainCard"));
   };
 })();

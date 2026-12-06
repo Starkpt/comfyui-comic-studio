@@ -633,8 +633,18 @@ def import_bank_character(cid, overwrite=False):
     return get_asset("character", cid)
 
 
-def attach_ref(kind, aid, src_path, role="preview", seed=None, make_main=False, label=None):
-    """Copies a render into the asset's refs/ and records it."""
+def _clean_cam(cam):
+    """{yaw, pitch, fov} with finite numbers only (rounded), else None."""
+    import math
+    try:
+        c = {k: round(float(cam[k]), 2) for k in ("yaw", "pitch", "fov")}
+    except (TypeError, KeyError, ValueError):
+        return None
+    return c if all(math.isfinite(v) for v in c.values()) else None
+
+
+def attach_ref(kind, aid, src_path, role="preview", seed=None, make_main=False, label=None, cam=None):
+    """Copies a render into the asset's refs/ and records it. cam: a panorama view's camera {yaw, pitch, fov}."""
     import shutil
     a = get_asset(kind, aid)
     d = os.path.join(_apath(kind, aid), "refs")
@@ -645,8 +655,9 @@ def attach_ref(kind, aid, src_path, role="preview", seed=None, make_main=False, 
     fn = f"{role}_{n:03d}.png"
     shutil.copyfile(src_path, os.path.join(d, fn))
     a.setdefault("refs", []).append({"file": fn, "role": role, "seed": seed, "t": time.strftime("%Y-%m-%d %H:%M"),
-                                     **({"label": label} if label else {})})
-    if make_main or (not a.get("preview") and role not in ("depth", "variant")):
+                                     **({"label": label} if label else {}),
+                                     **({"cam": _cam} if (_cam := _clean_cam(cam)) else {})})
+    if (make_main and role != "pano") or (not a.get("preview") and role not in ("depth", "variant", "pano")):
         a["preview"] = fn
     _ysave(os.path.join(_apath(kind, aid), "asset.yaml"), a, f"# Comic Studio {kind} asset (edited in the Create mode).\n")
     return a
@@ -776,8 +787,14 @@ def export_location(aid, view="main"):
         raise ValueError(f"bank/locations/{aid} is a hand-made location; rename this asset to export it")
     refs_src = os.path.join(_apath("location", aid), "refs")
     import floor as FL
+    import panorama as PANO
+    by_file = {r["file"]: r for r in a.get("refs") or []}
+    main_cam = (by_file.get(a["preview"]) or {}).get("cam")              # main picture cut from a 360 panorama
     hz, conf = FL.vp_horizon(os.path.join(refs_src, a["preview"]))        # vanishing point (best for perspective)
     how = "from the vanishing point"
+    if main_cam:
+        W0, H0 = Image.open(os.path.join(refs_src, a["preview"])).size
+        hz, conf, how = PANO.view_camera(main_cam["pitch"], main_cam["fov"], (W0, H0))["horizon_y"] / H0, 1.0, "from the panorama camera"
     if hz is None or conf < 0.2:
         depth = next((r for r in reversed(a.get("refs") or []) if r.get("role") == "depth"), None)
         hz = estimate_horizon(os.path.join(refs_src, depth["file"])) if depth else None
@@ -796,13 +813,36 @@ def export_location(aid, view="main"):
     for lt, f in lights.items():
         shutil.copyfile(os.path.join(refs_src, f), os.path.join(ldir, "refs", f"{view}_{lt}.png"))
     W, H = Image.open(os.path.join(refs_src, a["preview"])).size
-    spots = {}
-    for name, fx, fy in (("near", 0.5, 0.97), ("center", 0.5, 0.92), ("left", 0.33, 0.92), ("right", 0.67, 0.92)):
-        if fy - hz > 0.08:
-            spots[name] = {"feet": [fx, fy], "height": round(fy - hz, 3)}
-    mid = hz + (0.92 - hz) * 0.45
-    if mid - hz > 0.05:
-        spots["far"] = {"feet": [0.5, round(mid, 3)], "height": round(mid - hz, 3)}
+
+    def eye_spots(hz):                       # eye-level camera: a person's eyes sit on the horizon
+        sp = {}
+        for name, fx, fy in (("near", 0.5, 0.97), ("center", 0.5, 0.92), ("left", 0.33, 0.92), ("right", 0.67, 0.92)):
+            if fy - hz > 0.08:
+                sp[name] = {"feet": [fx, fy], "height": round(fy - hz, 3)}
+        mid = hz + (0.92 - hz) * 0.45
+        if mid - hz > 0.05:
+            sp["far"] = {"feet": [0.5, round(mid, 3)], "height": round(mid - hz, 3)}
+        return sp
+    spots = eye_spots(hz)
+    # more views: renders cut from the location's 360 panorama (Create > Location > Panorama views, BACKLOG 45)
+    extra_views, cams = {}, {}
+    if main_cam:
+        cams[view] = (hz, PANO.view_camera(main_cam["pitch"], main_cam["fov"], (W, H))["fov_v"])
+    for r in a.get("refs") or []:
+        if r.get("role") != "view" or r["file"] == a["preview"]:
+            continue
+        vname = _slug(r.get("label") or "") or f"view_{len(extra_views) + 2}"
+        while vname in extra_views or vname == view:
+            vname += "_2"
+        Wv, Hv = Image.open(os.path.join(refs_src, r["file"])).size
+        c = r.get("cam") or {}
+        vc = PANO.view_camera(c.get("pitch", 0), c.get("fov", 80), (Wv, Hv)) if c else None
+        vhz = vc["horizon_y"] / Hv if vc else 0.5
+        shutil.copyfile(os.path.join(refs_src, r["file"]), os.path.join(ldir, "refs", f"{vname}_{main_light}.png"))
+        extra_views[vname] = {"tags": "", "natural": "", "spots": eye_spots(vhz), "horizon": round(vhz, 4), "size": [Wv, Hv],
+                              "made_from": {"panorama": {k: c.get(k) for k in ("yaw", "pitch", "fov")}} if c else {}}
+        if vc:
+            cams[vname] = (vhz, vc["fov_v"])
     base = assemble(dict(a, picks=[p for p in a.get("picks") or [] if not (p["id"] in ix and _top(ix, p["id"]) in
                                                                          ("season", "time", "weather"))]))
     L = {
@@ -811,7 +851,7 @@ def export_location(aid, view="main"):
         "plate_tags": "no humans, scenery",
         "lighting": dict({"default": main_light}, **{lt: {"tags": "", "natural": ""} for lt in lights}),
         "views": {"default": view, view: {"tags": "", "natural": "", "spots": spots,
-                                          "horizon": round(hz, 3), "size": [W, H]}},
+                                          "horizon": round(hz, 3), "size": [W, H]}, **extra_views},
         "notes": f"Exported from the Create mode ({time.strftime('%Y-%m-%d %H:%M')}). Horizon {how}; "
                  "eye-level camera assumed for the scale spots. Re-export overwrites this file.",
     }
@@ -820,10 +860,14 @@ def export_location(aid, view="main"):
     if os.path.exists(fj):
         import json as _j
         fd = _j.load(open(fj, encoding="utf-8"))
-        (fd.get("_auto") or {}).pop(view, None)
+        for v in [view, *extra_views]:
+            (fd.get("_auto") or {}).pop(v, None)
         _j.dump(fd, open(fj, "w", encoding="utf-8"), indent=1)
+    for v, (vhz, fov_v) in cams.items():                      # panorama views: the camera is known exactly
+        FL.set_camera(ldir, v, {"height_m": PANO.CAMERA_H, "fov_deg": round(fov_v, 2)})
+        FL.set_horizon(ldir, v, vhz)
     return {"ok": True, "path": f"bank/locations/{aid}/location.yaml", "lightings": list(lights), "horizon": hz,
-            "spots": list(spots)}
+            "spots": list(spots), "views": [view, *extra_views]}
 
 
 def _top(ix, nid):

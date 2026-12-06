@@ -45,6 +45,44 @@ def _turned_pose(pose, face):
     return f"{base}_right" if face == "right" else base
 
 
+# camera direction around a character (BACKLOG 45, the camera gizmo): 0 = front, then the camera walks to the
+# character's right side (1-3: the figure faces image-right), 4 = back, 5-7: the figure faces image-left. Same 8 positions as the
+# multiple-angles LoRA (TURN_AZ). kind -> view of the standing poses + tags.
+TURN_KIND = ["front", "quarter", "side", "backq", "back", "backq", "side", "quarter"]
+TURN_TAGS = {"front": "", "quarter": "three-quarter view", "side": "from side, profile",
+             "backq": "(from behind:1.5), (back:1.2), (facing away:1.1), three-quarter view, (looking over shoulder:1.2), (looking to the side:1.2), head turned",   # head over the shoulder (2026-12-06)
+             "back": "(from behind:1.5), (facing away:1.3), back, back of head, (faceless:0.6)"}
+# back views fight the character's front-facing tags (eyes, lips, glasses) and LoRA: push them away in the negative
+TURN_NEG = {"backq": "(looking at viewer:1.4), (facing viewer:1.3), front view, (collarbone:1.3), (neckline:1.2), chest, cleavage",
+            "back": "(looking at viewer:1.5), (facing viewer:1.4), front view, face, eyes, looking back"}
+# "Soften body" (layer option, on by default): back views tend to dwell on the bottom and inner thighs
+TURN_SOFT_NEG = ("(ass focus:1.4), (ass:1.2), (thigh gap:1.3), (inner thighs:1.2), (thick thighs:1.2), (muscular legs:1.2), "
+                 "(defined calves:1.2), (toned legs:1.1), skindentation, (shiny skin:1.1)")
+# lighter for the back three-quarter: the full list also undid the head turn (2026-12-06 test)
+TURN_SOFT_NEG_Q = "(ass focus:1.2), ass, thigh gap, inner thighs, muscular legs, defined calves, skindentation"
+STAND_VIEW = {"front": "standing_front", "quarter": "standing_three_quarter", "side": "standing_side",
+              "backq": "standing_back", "back": "standing_back"}
+
+
+def _turn(pose, az):
+    """Pose + camera direction -> (pose file, face, view tags, ControlNet strength factor). The standing poses have a
+    skeleton per view; poses with a mirrored _right skeleton use it for quarter / side views; any other pose keeps its own
+    skeleton with weaker guidance so the view tags can turn the body (a front skeleton would fight "from behind")."""
+    kind, side = TURN_KIND[int(az) % 8], ("right" if 1 <= int(az) % 8 <= 3 else "left" if int(az) % 8 >= 5 else "none")
+    base = pose[:-6] if pose.endswith("_right") else pose
+    if base in STAND_VIEW.values():
+        p = STAND_VIEW[kind]
+        if side == "right" and kind in ("quarter", "side"):
+            p += "_right"
+        return p, "none", TURN_TAGS[kind], 1.0
+    turned = os.path.isfile(os.path.join(INPUT_DIR, "comic_poses", "single", f"{base}_right.png"))
+    if kind in ("quarter", "side") and turned:  # drawn facing image-left, _right = mirrored
+        return (f"{base}_right" if side == "right" else base), side, TURN_TAGS[kind], 1.0
+    if kind == "front":
+        return base, "none", "", 1.0
+    return base, side if kind in ("quarter", "side") else "none", TURN_TAGS[kind], 0.6   # own frontal skeleton, tags lead
+
+
 # camera angle buckets (Panel mode: the view's camera height + where the character stands) -> tags, and how much the
 # front-view pose skeleton may still steer (a frontal skeleton fights a strong high/low angle)
 ANGLES = {"above": ("from above", 0.65, 0.6), "above_steep": ("(from above:1.3), foreshortening", 0.45, 0.45),
@@ -81,8 +119,10 @@ def _chain_loras(G, node, loras, tag="cw"):
 
 
 def character_layer(character, outfit=None, colors="", pose="standing_front", face="none", seed=1, tags="",
-                    face_detail=True, items="(inventory)", prefix="comic_studio/layers/char", angle="", composed=None):
+                    face_detail=True, items="(inventory)", prefix="comic_studio/layers/char", angle="", composed=None, turn=None, soft=True):
     """One character, full body, plain background, in a library pose -> RGBA image (alpha = exact silhouette).
+    turn: camera direction 0-7 around the character (TURN_KIND; replaces face), None = use face.
+    soft: back views get TURN_SOFT_NEG (less bottom / inner-thigh definition).
     angle: "" | above | above_steep | below | below_steep (camera angle on this character, see ANGLES).
     composed: [{v, color}] = an outfit composed on the layer instead of a bank outfit (library.wardrobe entries)."""
     b = Bank(BANK_ROOT)
@@ -91,11 +131,23 @@ def character_layer(character, outfit=None, colors="", pose="standing_front", fa
     if cw:
         outfit, colors = "(none)", ""
         tags = ", ".join(t for t in (cw["pos"], tags) if t)
-    pose = _turned_pose(pose, face)
+    ttag, cn_k, tneg, mirror = "", 1.0, "", False
+    if turn is not None and str(turn) != "" and int(turn) % 8 == 5:
+        turn, mirror = 3, True                      # back three-quarter facing left = the facing-right one, mirrored
+    if turn is not None and str(turn) != "":
+        pose, face, ttag, cn_k = _turn(pose, turn)
+        kind = TURN_KIND[int(turn) % 8]
+        soft_neg = TURN_SOFT_NEG if kind == "back" else TURN_SOFT_NEG_Q if kind == "backq" else ""
+        tneg = ", ".join(t for t in (TURN_NEG.get(kind, ""), soft_neg if soft else "") if t)
+        if kind == "back":
+            face_detail = False                     # no face to fix; the face pass would paint one on the hair
+    else:
+        pose = _turned_pose(pose, face)
     pose_tags = (yaml.safe_load(open(os.path.join(BANK_ROOT, "poses", "single.yaml"), encoding="utf-8")) or {}).get(pose, "")
     look = "looking to the side" if face in ("left", "right") else ""
     atag, cn_str, cn_end = ANGLES.get(angle or "", ("", 0.8, 0.7))
-    extra = ", ".join(t for t in (atag, pose_tags, look, tags, "soft lighting, neutral lighting") if t)
+    cn_str = round(cn_str * cn_k, 2)
+    extra = ", ".join(t for t in (atag, ttag, pose_tags, look, tags, "soft lighting, neutral lighting") if t)
     G = {
         "1": {"class_type": "ComicPanelSettings", "inputs": {"aspect": "portrait"}},
         "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ["1", 0]}},
@@ -121,13 +173,17 @@ def character_layer(character, outfit=None, colors="", pose="standing_front", fa
               "scheduler": ["1", 6], "denoise": 1.0}},
         "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["2", 2]}},
     }
-    if cw and cw["neg"]:                          # the clothes' own negatives (e.g. "coat hanger")
-        G["7n"] = {"class_type": "StringConcatenate", "inputs": {"string_a": ["3", 1], "string_b": cw["neg"], "delimiter": ", "}}
+    neg_add = ", ".join(t for t in ((cw or {}).get("neg", ""), tneg) if t)
+    if neg_add:                                   # the clothes' own negatives (e.g. "coat hanger") + back-view negatives
+        G["7n"] = {"class_type": "StringConcatenate", "inputs": {"string_a": ["3", 1], "string_b": neg_add, "delimiter": ", "}}
         G["7"]["inputs"]["text"] = ["7n", 0]
     if cw:
         _chain_loras(G, "4", cw["loras"])           # trained clothing LoRAs after the character's own
     img = ["10", 0]
     sides = b.character(character).get("sides") or []
+    if mirror and not sides:                        # characters with one-sided marks keep the unmirrored render
+        G["mir"] = {"class_type": "ImageFlip", "inputs": {"image": img, "flip_method": "y-axis: horizontally"}}
+        img = ["mir", 0]
     if face_detail:
         G.update({
             "fd": {"class_type": "UltralyticsDetectorProvider", "inputs": {"model_name": "bbox/face_yolov8m.pt"}},
@@ -655,10 +711,11 @@ RECIPES["pose_adjust"] = pose_adjust
 
 
 def edit_layer(subfolder, filename, instruction, seed=1, ref_kind="", ref_id="", steps=4, keep=True, ref_layer=None,
-               keep_size=False):
+               keep_size=False, loras=None, raw=False):
     """Qwen-Image-Edit 2511 on a rendered layer: the cut-out on white + a plain-language instruction (outfit, item,
     expression, pose...) -> a new cut-out of the same character. Optional image 2: a Library asset's picture
-    (clothing, accessory, item, creature...). keep: add the "same character, full body, white background" guard."""
+    (clothing, accessory, item, creature...). keep: add the "same character, full body, white background" guard.
+    loras: extra Qwen LoRAs [(file, strength)]; raw: send the instruction as it is (LoRA trigger prompts)."""
     import library as LIB
     from qwen_edit import edit_graph
     instruction = (instruction or "").strip().rstrip(".")
@@ -686,9 +743,9 @@ def edit_layer(subfolder, filename, instruction, seed=1, ref_kind="", ref_id="",
         size = (max(16, round(W * sc / 16) * 16), max(16, round(H * sc / 16) * 16))
     guard = (" Keep the same character from image 1: same face, hairstyle, body proportions and art style."
              " Full body from head to feet, nothing cut off, plain white background.") if keep else ""
-    prompt = instruction + "." + ref_txt + guard
+    prompt = (instruction + guard) if raw else (instruction + "." + ref_txt + guard)
     G.update(edit_graph(prompt, ["src", 0], img2, None, prefix="comic_studio/layers/edit_raw", seed=int(seed),
-                        steps=int(steps), ids="q", size=size))
+                        steps=int(steps), ids="q", size=size, loras=loras))
     dec = ["q32", 0]
     del G["q33"]                                               # no raw save: the cut-out below is the result
     if size:
@@ -706,6 +763,36 @@ def edit_layer(subfolder, filename, instruction, seed=1, ref_kind="", ref_id="",
 
 
 RECIPES["edit_layer"] = edit_layer
+
+# camera positions of the multiple-angles LoRA (BACKLOG 45), indexed like TURN_KIND (1-3: the figure faces
+# image-right). The LoRA names sides from the viewer: its "right side view" shows the figure facing image-LEFT
+# (tested 2026-12-06, tests/2026-12-06_turn_lora/), hence the mirrored order.
+TURN_AZ = ["front view", "front-left quarter view", "left side view", "back-left quarter view", "back view",
+           "back-right quarter view", "right side view", "front-right quarter view"]
+TURN_EL = {-30: "low-angle shot", 0: "eye-level shot", 30: "elevated shot", 60: "high-angle shot"}
+TURN_DIST = {"close": "close-up", "medium": "medium shot", "wide": "wide shot"}
+
+
+def turn_prompt(az=0, el=0, dist="wide"):
+    return f"<sks> {TURN_AZ[int(az) % 8]} {TURN_EL.get(int(el), 'eye-level shot')} {TURN_DIST.get(dist, 'wide shot')}"
+
+
+def turn_layer(subfolder, filename, az=0, el=0, dist="wide", seed=1, steps=4, strength=0.9, keep=False):
+    """Qwen-Image-Edit 2511 + the multiple-angles LoRA: the same character seen from another camera position
+    (az 0-7 = TURN_AZ, el -30 / 0 / 30 / 60 degrees, dist close / medium / wide) -> a new cut-out."""
+    from qwen_edit import QWEN
+    try:
+        import folder_paths as _fp
+        if not _fp.get_full_path("loras", QWEN["angles"].replace("/", os.sep)):
+            raise ValueError("the Multiple Angles LoRA is missing: download it in Setup check (optional models)")
+    except ImportError:
+        pass
+    r = edit_layer(subfolder, filename, turn_prompt(az, el, dist), seed=seed, steps=steps, keep=keep,
+                   loras=[(QWEN["angles"], strength)], raw=True)
+    return r
+
+
+RECIPES["turn_layer"] = turn_layer
 
 
 def inpaint(image, mask_png, prompt, character=None, outfit=None, colors="", location=None, denoise=0.6, seed=1,
@@ -1277,6 +1364,11 @@ def asset_render(asset, mode="preview", seed=1, prefix=None, framing=None, fneg=
     b = Bank(BANK_ROOT)
     p = b.project["prompt"]
     kind = asset.get("kind", "character")
+    if kind == "location" and mode == "pano":                  # 360 panorama master (panorama.py, BACKLOG 45)
+        import panorama as PANO
+        B = _loc_base_tags(asset)
+        return {"prompt": PANO.pano_graph(asset.get("name") or asset.get("id") or "place", B["pos"], asset.get("notes") or "",
+                                          seed=seed, prefix=prefix or "comic_studio/assets/location_pano"), "output_node": "out"}
     A = LIB.assemble(asset)
     pos, neg = A["pos"], A["neg"]
     loras = list(A["loras"])
@@ -1639,4 +1731,18 @@ def view_picture(location, image, view=None, lighting=None, restyle=True, seed=1
 
 RECIPES["view_picture"] = view_picture
 RECIPES["location_variant"] = location_variant
+
+
+def pano_restyle(asset, image, seed=1, denoise=0.6, prefix=None):
+    """A view cut from a location's 360 panorama (file in input/, from /comic/api/pano_view) -> the app's style, same
+    layout (panorama.restyle_graph)."""
+    import panorama as PANO
+    p = Bank(BANK_ROOT).project["prompt"]
+    A = _loc_base_tags(asset)
+    return {"prompt": PANO.restyle_graph(image, A["pos"], p["quality_pos"], f"{p['quality_neg']}, {A['neg']}", seed=seed,
+                                         denoise=min(0.85, max(0.2, float(denoise or 0.6))), prefix=prefix or f"comic_studio/assets/location_{asset.get('id') or 'draft'}_view"),
+            "output_node": "out"}
+
+
+RECIPES["pano_restyle"] = pano_restyle
 RECIPES["asset_depth"] = asset_depth

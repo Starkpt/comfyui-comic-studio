@@ -28,6 +28,7 @@ It runs locally on your computer inside ComfyUI and opens in the browser at **ht
 16. [Limitations](#16-limitations)
 17. [Troubleshooting](#17-troubleshooting)
 18. [Glossary](#18-glossary)
+19. [Credits](#19-credits)
 
 ---
 
@@ -138,15 +139,21 @@ top-right) shows progress.
 - **Render queue** (**Queue** button at the top right of the menu bar, or **Q**): every job the app sends to ComfyUI
   (layer renders, edits, Make Panel, black & white, Assets renders, dataset pictures...) in one list. The button shows
   how many jobs are waiting or running, with a thin progress line under it; it turns red when a job failed.
-  - **Running**: the current job with its sampler step (e.g. step 12/28) and time. **✕** stops it.
-  - **Waiting**: in the order ComfyUI will run them. **⤒** = to the top, **▲ / ▼** = one up / down, **✕** = remove.
+  - **Running**: the current job with its sampler step (e.g. step 12/28), its time and an estimate ("~1m 10s left";
+    "longer than usual" when it runs past it). **✕** stops it.
+  - **Waiting**: in the order ComfyUI will run them, each with when it should start ("starts in ~3m"). **⤒** = to the
+    top, **▲ / ▼** = one up / down, **✕** = remove.
+  - **Time estimates** are learned on your machine: each kind of job (character layer, edit, Make Panel...) remembers
+    its last 5 times in this browser, and the estimate is their middle value. A kind that never finished here has no
+    estimate yet, and neither has anything waiting behind it. The layer's status line shows the same estimate.
   - **Pause** holds this tab's waiting jobs (the running one finishes; new jobs wait too); **Resume** sends them back in
     the same order. **Cancel all** stops and removes all of this tab's jobs.
   - **Finished** (this session): a thumbnail and the time it took, or the error for a failed job. **Retry** runs a
     failed or stopped layer render again. **Clear** empties the list.
   - Jobs queued from elsewhere (ComfyUI's own graph page, another Comic Studio tab, the command-line scripts) are
-    listed too, greyed; they can be removed or stopped but not moved or paused. Stopping a job leaves the layer as
-    it was (no error).
+    listed too, greyed; they can be removed or stopped but not moved or paused. ComfyUI sends their step progress only
+    to whoever queued them, so they show a moving bar instead of steps; their estimate comes from earlier outside jobs
+    of the same type (Qwen edit / Illustrious render). Stopping a job leaves the layer as it was (no error).
 
 ---
 
@@ -317,6 +324,17 @@ sources**, the **canvas** size, the camera **angle**, **distance** (wide / very 
 - **Depth**: a depth map of the picture (used for the horizon and the floor).
 - **Use as panel location**: makes it available in Panel mode (horizon, floor and scale are detected
   automatically). Later changes: **Update from Assets** in Panel mode's location bar re-exports it.
+- **Panorama views** (needs the two optional panorama models, see Setup): render **360° panorama** (Render card,
+  about 5 minutes on 8 GB) and keep it. It is one picture of every wall of the place. In **Panorama views**, drag
+  the picture to look around and scroll to zoom (lens 30-120°), pick a **shape** (landscape, wide, portrait,
+  square), a **view name** and the **Repaint** amount (0.6 by default; 0.4-0.5 keeps the panorama's shapes closer but
+  looks more like a photo; higher invents more), then **Make view**: that framing is cut out and repainted in the app's style
+  (about 30 s). Keep the views you like: the first one becomes the main picture, the others become extra **views** of
+  the panel location. Every view shows the same room, and its horizon and camera height are exact, so the scale
+  works without guessing.
+  Limits: the camera stands in the middle of the room, so it can look in any direction but cannot move around.
+  Lenses wider than about 90° stretch the edges. The panorama is the main source of detail, so small objects can
+  change a little between views after the repaint.
 
 ### 5.3 Clothing, accessories, objects
 Pick the type of piece (by body slot for clothing: head, torso, legs, feet, hands…; by body spot for accessories),
@@ -426,9 +444,17 @@ The **Layers** list shows the plate (background, locked), characters, pairs, cre
 - Type icon (after the lock) = what the layer is: character, creature, pair, crowd, person (from a split crowd),
   location plate, finished panel (its B&W and effect-line versions have their own), group; Page mode shows frame
   and speech-bubble icons. Hover it for the name.
-- **Render** per layer; **Render all new/changed** renders every layer that is new or whose settings changed since
+- **Render** per layer (the cube-with-arrow icon on each row); **Render all new/changed** renders every layer that is new or whose settings changed since
   its last render (a badge "changed since render" marks them).
 - Click a layer (or the figure on the canvas) to select it; its settings appear in **Properties**.
+- **Toolbar** above the list: **+ New** adds an empty, transparent layer (it shows nothing yet; prompt areas will be
+  drawn on it later); **Duplicate** copies the selected layer(s) next to the originals (characters, people, crowds,
+  empty layers and groups; a duplicated whole crowd needs a new render); **Delete** removes them (also the Delete key).
+- **Several layers at once**: **Ctrl+click** (Cmd on Mac) adds or removes a layer, in the list or on the canvas;
+  **Shift+click** in the list selects everything between. Properties then lists them with **Group**, **Duplicate**
+  and **Delete**; drag any of them on the canvas to move them together. A plain click goes back to one layer.
+- The order of the list can't be changed by hand: it follows the drawing order (location, crowds, characters by
+  distance, panels).
 - **Groups**: every character, pair, creature and crowd has a **Group** row at the top of its properties: pick a group
   or **+ New group...**. In the Layers list a group shows as a header (▾/▸ folds it) with its layers indented under
   it; its eye and lock act on the whole group. Click the header to select the group:
@@ -454,7 +480,7 @@ Select a character layer to see its **Properties**, in groups split by a line (c
 | Outfit | **Base (from the character)**: one of the character's own outfits (Assets > Library > Outfits). **Composed**: pick the clothes for this layer only, see below |
 | Items | their usual items, or none |
 | Pose | the pose (dropdown), **Gallery…** (visual pose picker, chapter 9), **From picture…** (pose from any image) |
-| Face toward | none / left / right: turned versions of poses where available, plus "looking to the side" |
+| Camera | where the camera stands around the character: a small 3D view, **Direction** and **Height** (see below) |
 | Against wall | shown when Walls are found: puts the feet on that wall's stand line (11.10); "-" = free |
 | Behind objects | shown when Objects are found (11.11): on = nearer objects hide this character; off = always in front |
 | Seat | shown when seats are found (11.11): sit the character on a seat (moves them there, sitting pose) or "standing" |
@@ -472,6 +498,26 @@ Select a character layer to see its **Properties**, in groups split by a line (c
   into the negative prompt. The composition belongs to this layer only (not saved to the character); switching back
   to Base keeps the picks for later. An empty composed outfit is not rendered: pick at least one piece. Base outfits use
   their own colors (Assets > Library > Outfits); for other colors, compose the outfit.
+- **Camera** (which side of the character we see): the small view shows the figure (orange = its face and chest),
+  the ring around it and the camera. **Drag sideways** to walk the camera around, **drag up / down** to raise or lower
+  it, or **click a dot** on the ring to jump there; it snaps to 8 directions and 4 heights when you let go. The inset
+  on the right shows the figure as the camera sees it. The dropdowns do the same:
+  - **Direction**: Front; Three-quarter, Profile and Back three-quarter, each *facing right* or *facing left* (the way
+    the character faces on the picture); Back. The standing poses have a real skeleton for each direction; poses with
+    a turned version use it; other poses keep their own skeleton and the direction is steered by the prompt (looser).
+    Back three-quarter shows the back with the head turned over the shoulder (side of the face visible); Back hides
+    the face.
+  - **Height**: **Auto** follows the location camera (the readout below says what it sees); Low angle, Eye level,
+    Elevated and High angle set it by hand for this character.
+  - **Soften body** (back directions only, on by default): less definition of the bottom and inner thighs in back
+    views (negative tags; Re-render to apply). It doesn't affect Turn.
+  - **Re-render** draws the character again from that direction. **Turn this render to the camera** (shown once the
+    layer is rendered) keeps the exact render (face, outfit, colors) and moves the camera around it with
+    Qwen-Image-Edit and the Multiple Angles LoRA (about 1.5 min); the result becomes a new version. Picking a standing
+    pose in the Pose list (standing side, back...) sets the matching direction.
+  - Limits: Turn gives a full-body figure on white like other edits; very different angles can change small details
+    (a print on the back, hidden accessories), since the back was never drawn. The LoRA was trained on objects, so
+    check hands and faces. Old projects keep their "face left / right" choice as the matching three-quarter direction.
 - **Flip** (mirror left / right): the arrows icon in the character's row of the Layers list, just before its
   **Render** button; it lights up while the layer is flipped.
 - **Render / Re-render** and **Delete** for the selected layer are in the **Finish** section at the bottom of the
@@ -481,7 +527,8 @@ Select a character layer to see its **Properties**, in groups split by a line (c
   character by eye (Auto scale switches off). Then **Fit camera to this size** works out the camera height that makes
   this size correct and resizes everyone else to match (see 11.5).
 - **Camera angle readout**: when the view has a camera height, the properties say how the camera sees this
-  character ("from above (+27°)"); renders then include that angle automatically.
+  character ("from above (+27°)"); renders then include that angle automatically (Camera > Height = Auto). With a
+  height set by hand the readout says so.
 - **Hands raised, sitting**: the character's size comes from their pose's body scale, not from the outline of the
   cut-out, so raised arms do not make them smaller and sitting figures are not stretched.
 
@@ -871,3 +918,10 @@ Comic Studio runs large AI models on one consumer graphics card. These are the k
 | Scale | how tall a person is at each floor line of a view |
 | Screentone | the dot patterns used for grey tones in printed manga |
 | Qwen (Qwen-Image-Edit) | the AI model used for edits, Compose and new camera angles |
+
+---
+
+## 19. Credits
+Third-party artwork in the app keeps its own license (the full list is in CREDITS.md, next to the pack's README):
+
+- Render by Fahad Hashmi from <a href="https://thenounproject.com/browse/icons/term/render/" target="_blank" title="Render Icons">Noun Project</a> (CC BY 3.0): adapted (the cube and arrow redrawn) for the icon on the **Render** / **Re-render** buttons.

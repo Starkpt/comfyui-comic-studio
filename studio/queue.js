@@ -15,7 +15,8 @@
     (c) => (+c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (+c / 4)))).toString(16)));
   const KEEP_DONE = 30;
 
-  const Q = {
+  const Q = { seen: new Map(),       // prompt id -> first seen (jobs queued outside the app)
+    runSeen: new Map(),     // outside jobs seen running: id -> { t, sig } (their time is learned when they end)
     jobs: new Map(),        // prompt_id -> job (this tab's jobs, also finished ones)
     order: [],              // prompt_ids, newest last
     paused: false,
@@ -23,6 +24,33 @@
     prog: null,             // { id, v, m, node }
     open: false,
   };
+
+  // ------------------------------------------------------------------ time estimates
+  // Each finished job's running time is kept per kind (this browser, last 5): the median gives "~1m 10s left" and the
+  // waiting jobs' start times. Jobs queued elsewhere are sorted by their nodes (Qwen edit / Illustrious / other).
+  const TKEY = "csQueueTimes";
+  const times = (() => { try { return JSON.parse(localStorage.getItem(TKEY)) || {}; } catch (e) { return {}; } })();
+  function sigOf(extra, graph) {
+    if (extra.comic && extra.comic.kind) return extra.comic.kind;
+    const ct = Object.values(graph || {}).map((n) => n && n.class_type);
+    return ct.includes("TextEncodeQwenImageEditPlus") ? "outside: Qwen" : ct.includes("CheckpointLoaderSimple") ? "outside: Illustrious" : "outside: other";
+  }
+  function remember(sig, ms) {
+    if (!sig || !(ms > 1000)) return;
+    times[sig] = [...(times[sig] || []), Math.round(ms / 1000)].slice(-5);
+    try { localStorage.setItem(TKEY, JSON.stringify(times)); } catch (e) { /* storage full: no estimates */ }
+  }
+  function typical(sig) {                    // seconds, or null when this kind never finished here
+    const a = [...(times[sig] || [])].sort((x, y) => x - y);
+    return a.length ? a[Math.floor(a.length / 2)] : null;
+  }
+  const fmt = (sec) => (sec >= 60 ? `${Math.floor(sec / 60)}m ${String(Math.round(sec % 60)).padStart(2, "0")}s` : `${Math.round(sec)}s`);
+  function leftOf(sig, t0) {                 // running job -> seconds left (null = unknown, -1 = longer than usual)
+    const t = typical(sig); if (t == null) return null;
+    const left = t - (Date.now() - t0) / 1000;
+    return left > 0 ? left : -1;
+  }
+  const leftText = (l) => (l == null ? "" : l < 0 ? "longer than usual" : `~${fmt(l)} left`);
 
   // ------------------------------------------------------------------ ComfyUI calls
   const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -35,7 +63,7 @@
   }
   async function readQueue() {
     const q = await (await fetch("/queue")).json();
-    const row = (x) => ({ number: x[0], id: x[1], extra: x[3] || {} });
+    const row = (x) => ({ number: x[0], id: x[1], extra: x[3] || {}, sig: sigOf(x[3] || {}, x[2]) });
     Q.server = { running: q.queue_running.map(row), pending: q.queue_pending.map(row).sort((a, b) => a.number - b.number) };
     return Q.server;
   }
@@ -66,6 +94,7 @@
   function finish(j, state, entry, err) {
     if (j.state === "done" || j.state === "error" || j.state === "cancelled") return;
     j.state = state; j.tEnd = Date.now(); j.err = err || null;
+    if (state === "done" && j.tStart) remember(j.kind, j.tEnd - j.tStart);
     if (entry) {
       for (const o of Object.values(entry.outputs || {})) {
         const im = (o.images || []).find((x) => x.type === "output") || (o.images || [])[0];
@@ -90,14 +119,17 @@
     try {
       const s = await readQueue();
       const runSet = new Set(s.running.map((x) => x.id)), pend = new Set(s.pending.map((x) => x.id));
+      for (const x of s.running) if (!Q.jobs.has(x.id) && !Q.runSeen.has(x.id)) Q.runSeen.set(x.id, { t: Date.now(), sig: x.sig });
+      for (const [id, r] of Q.runSeen) if (!runSet.has(id)) { Q.runSeen.delete(id); if (!pend.has(id)) remember(r.sig, Date.now() - r.t); }
       const ahead = (id) => s.pending.filter((x) => x.number < (s.pending.find((y) => y.id === id) || {}).number).length + s.running.length;
       for (const j of active()) {
         if (runSet.has(j.id)) {
           if (j.state === "pending") { j.state = "running"; j.tStart = Date.now(); }
           const p = Q.prog && Q.prog.id === j.id ? ` ${Q.prog.v}/${Q.prog.m}` : "";
-          j.onMsg(`rendering${p} ${secs(j.tStart || j.t0)}`); j.gone = 0; continue;
+          const lt = leftText(leftOf(j.kind, j.tStart || j.t0));
+          j.onMsg(`rendering${p} ${secs(j.tStart || j.t0)}${lt ? ", " + lt : ""}`); j.gone = 0; continue;
         }
-        if (pend.has(j.id)) { const n = ahead(j.id); j.onMsg(n ? `waiting (${n} ahead)` : "waiting"); j.gone = 0; continue; }
+        if (pend.has(j.id)) { const n = ahead(j.id), w = startsIn(j.id); j.onMsg((n ? `waiting (${n} ahead)` : "waiting") + (w != null ? `, starts in ~${fmt(w)}` : "")); j.gone = 0; continue; }
         const h = await (await fetch(`/history/${j.id}`)).json(), e = h[j.id];
         if (!e) { if (++j.gone >= 3) finish(j, "cancelled"); continue; }   // deleted from outside the app
         const st = e.status || {};
@@ -113,6 +145,17 @@
     kick(active().length || Q.open ? 1500 : 5000);
   }
   const secs = (t) => `${Math.round((Date.now() - t) / 1000)}s`;
+  function startsIn(id) {                    // seconds until a waiting job starts (null = some job ahead has no estimate)
+    const S = Q.server, me = S.pending.find((x) => x.id === id); if (!me) return null;
+    let sum = 0;
+    for (const x of S.running) {
+      const j = Q.jobs.get(x.id), r = Q.runSeen.get(x.id);
+      const l = leftOf(x.sig, j ? j.tStart || j.t0 : r ? r.t : Date.now());
+      if (l == null) return null; sum += Math.max(0, l);
+    }
+    for (const x of S.pending) { if (x.number >= me.number) break; const t = typical(x.sig); if (t == null) return null; sum += t; }
+    return sum;
+  }
 
   // websocket: step progress of this tab's jobs (ComfyUI sends it to the client that queued the job)
   function socket() {
@@ -211,17 +254,20 @@
     const runRows = S.running.map((x) => {
       const j = Q.jobs.get(x.id), lab = j ? j.label : otherLabel(x);
       const p = Q.prog && Q.prog.id === x.id ? Q.prog : null;
+      // jobs queued elsewhere: ComfyUI sends their step progress only to that client -> busy bar, time since first seen
+      if (!j && !Q.seen.has(x.id)) Q.seen.set(x.id, Date.now());
+      const busy = !j && !p, lt = leftText(leftOf(x.sig, j ? j.tStart || j.t0 : (Q.runSeen.get(x.id) || {}).t || Q.seen.get(x.id)));
       return `<div class="q-row q-run" data-id="${x.id}"><div class="q-main"><b>${esc(lab)}</b>
-        <span class="q-sub">${j ? esc(j.kind) + " · " : ""}<span class="q-step">${p ? `step ${p.v}/${p.m}` : "starting"}</span> · ${secs(j ? j.tStart || j.t0 : Date.now())}</span>
-        <div class="q-prog"><i style="width:${p ? Math.round(p.v / p.m * 100) : 0}%"></i></div></div>
+        <span class="q-sub">${j ? esc(j.kind) + " · " : ""}<span class="q-step">${p ? `step ${p.v}/${p.m}` : busy ? "running (no step info)" : "starting"}</span> · ${secs(j ? j.tStart || j.t0 : Q.seen.get(x.id))}${lt ? " · " + lt : ""}</span>
+        <div class="q-prog${busy ? " busy" : ""}"><i style="width:${p ? Math.round(p.v / p.m * 100) : busy ? 30 : 0}%"></i></div></div>
         <button class="mini" data-q="cancel" title="Stop this job">&#x2715;</button></div>`;
     });
     const held = Q.order.map((id) => Q.jobs.get(id)).filter((j) => j.state === "held");
     const pendRows = S.pending.map((x, i) => {
       const j = Q.jobs.get(x.id);
-      if (!j) return `<div class="q-row q-other" data-id="${x.id}"><span class="q-num">${i + 1}</span><div class="q-main">${esc(otherLabel(x))}</div>
+      if (!j) return `<div class="q-row q-other" data-id="${x.id}"><span class="q-num">${i + 1}</span><div class="q-main">${esc(otherLabel(x))}${(() => { const w = startsIn(x.id); return w != null ? `<span class="q-sub">starts in ~${fmt(w)}</span>` : ""; })()}</div>
         <button class="mini" data-q="cancel" title="Remove from the queue">&#x2715;</button></div>`;
-      return `<div class="q-row" data-id="${x.id}"><span class="q-num">${i + 1}</span><div class="q-main"><b>${esc(j.label)}</b><span class="q-sub">${esc(j.kind)} · waiting ${secs(j.t0)}</span></div>
+      return `<div class="q-row" data-id="${x.id}"><span class="q-num">${i + 1}</span><div class="q-main"><b>${esc(j.label)}</b><span class="q-sub">${esc(j.kind)} · waiting ${secs(j.t0)}${(() => { const w = startsIn(x.id); return w != null ? ` · starts in ~${fmt(w)}` : ""; })()}</span></div>
         <button class="mini" data-q="top" title="Move to the top" ${i ? "" : "disabled"}>&#x2912;</button>
         <button class="mini" data-q="up" title="Move up" ${i ? "" : "disabled"}>&#x25B2;</button>
         <button class="mini" data-q="down" title="Move down" ${i < S.pending.length - 1 ? "" : "disabled"}>&#x25BC;</button>
@@ -296,5 +342,5 @@
 
   // outputs of a finished job -> the first image of a node, as /view URLs (what the callers used to build themselves)
   const view = (x) => `/view?filename=${encodeURIComponent(x.filename)}&subfolder=${encodeURIComponent(x.subfolder)}&type=${x.type}`;
-  window.CSQueue = { run, clientId, view, toggle, cancel, move, setPaused, _state: Q };
+  window.CSQueue = { run, clientId, view, toggle, cancel, move, setPaused, _state: Q, _est: { typical, leftOf, startsIn, remember, sigOf } };
 })();

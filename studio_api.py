@@ -58,6 +58,15 @@ async def studio_static(request):
     return web.FileResponse(path, headers=NO_CACHE)
 
 
+@R.get("/comic/static/icons/{name}")
+async def studio_icon(request):
+    """App icons (studio/icons/*.svg), e.g. the Render button's stencil."""
+    path = os.path.join(STUDIO_DIR, "icons", os.path.basename(request.match_info["name"]))
+    if not os.path.isfile(path):
+        return web.Response(status=404)
+    return web.FileResponse(path, headers=NO_CACHE)
+
+
 @R.get("/comic/api/bank")
 async def studio_bank(request):
     b = _n._bank()
@@ -1124,7 +1133,7 @@ def _recipes():
     if tools not in sys.path:
         sys.path.insert(0, tools)
     import recipes
-    for name in ("bank", "creator", "regional", "qwen_edit", "library", "floor"):   # helper modules too, so edits apply without a restart
+    for name in ("bank", "creator", "regional", "qwen_edit", "library", "floor", "panorama"):   # helper modules too, so edits apply without a restart
         if name in sys.modules:
             importlib.reload(sys.modules[name])
     return importlib.reload(recipes)
@@ -1464,7 +1473,38 @@ async def studio_asset_attach(request):
         return _err("render not found in output/")
     try:
         return web.json_response(_lib().attach_ref(d["kind"], d["id"], src, _re.sub(r"\W+", "", d.get("role") or "preview"),
-                                                   d.get("seed"), bool(d.get("main")), d.get("label")))
+                                                   d.get("seed"), bool(d.get("main")), d.get("label"), d.get("cam")))
+    except Exception as e:
+        return _err(e)
+
+
+@R.post("/comic/api/pano_view")
+async def studio_pano_view(request):
+    """{id, file, yaw, pitch, fov, aspect}: cut a view out of a location asset's kept 360 panorama (refs/<file>) ->
+    input/comic_pano/<id>_<n>.png (the restyle job loads it from there) -> {image, url, size}."""
+    import sys, folder_paths
+    d = await request.json()
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "pipeline"))
+        import panorama as PANO
+        L = _lib()
+        aid = _re.sub(r"[^\w-]", "", str(d["id"]))
+        a = L.get_asset("location", aid)
+        f = os.path.basename(str(d["file"]))
+        if not any(r.get("file") == f and r.get("role") == "pano" for r in a.get("refs") or []):
+            raise ValueError("that picture is not a kept panorama of this location")
+        size = PANO.ASPECTS.get(d.get("aspect") or "landscape", PANO.ASPECTS["landscape"])
+        im = PANO.cut_view(os.path.join(L._apath("location", aid), "refs", f), float(d.get("yaw") or 0),
+                           float(d.get("pitch") or 0), max(30.0, min(120.0, float(d.get("fov") or 80))), size)
+        odir = os.path.join(folder_paths.get_input_directory(), "comic_pano")
+        os.makedirs(odir, exist_ok=True)
+        n = 1
+        while os.path.exists(os.path.join(odir, f"{aid}_{n:03d}.png")):
+            n += 1
+        name = f"{aid}_{n:03d}.png"
+        im.save(os.path.join(odir, name))
+        return web.json_response({"image": f"comic_pano/{name}", "size": list(size),
+                                  "url": f"/view?filename={name}&subfolder=comic_pano&type=input"})
     except Exception as e:
         return _err(e)
 
