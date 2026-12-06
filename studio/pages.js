@@ -292,11 +292,11 @@
     const isSel = (k, id) => S.psel && S.psel.kind === k && S.psel.id === id;
     $("layers").innerHTML =
       p.bubbles.slice().reverse().map((b) => `<div class="layer ${isSel("bubble", b.id) ? "sel" : ""}" data-k="bubble" data-id="${b.id}">
-        <span class="thumb" style="background:#fff;border-radius:50%"></span><span class="name">${b.type}: ${String(b.text).slice(0, 26)}</span></div>`).join("") +
+        ${CS.layerIcon("bubble")}<span class="thumb" style="background:#fff;border-radius:50%"></span><span class="name">${b.type}: ${String(b.text).slice(0, 26)}</span></div>`).join("") +
       p.frames.map((f, i) => {
         const pn = f.panelId && S.project.panels.find((q) => q.id === f.panelId), url = f.panelId && panelImageUrl(f.panelId);
         return `<div class="layer ${isSel("frame", f.id) ? "sel" : ""}" data-k="frame" data-id="${f.id}">
-          <span class="thumb" style="background:${url ? `#333 url('${url}') center/cover` : "#666"}"></span>
+          ${CS.layerIcon("frame")}<span class="thumb" style="background:${url ? `#333 url('${url}') center/cover` : "#666"}"></span>
           <span class="name">Frame ${i + 1}: ${pn ? pn.name : "(empty)"}</span></div>`;
       }).join("");
     $("layers").querySelectorAll(".layer").forEach((el) => el.onclick = () => {
@@ -332,10 +332,10 @@
         <div class="row"><span>Type</span><select id="bType">${BUBBLES.map((t) => `<option ${t === b.type ? "selected" : ""}>${t}</option>`).join("")}</select></div>
         <div class="row"><span>Text</span><textarea id="bText" rows="4" style="width:100%">${String(b.text).replace(/</g, "&lt;")}</textarea></div>
         <div class="row"><span>Font</span><select id="bFont"><option value="">(default)</option>${FONTS.map((f) => `<option ${f === b.font ? "selected" : ""}>${f}</option>`).join("")}</select></div>
-        <div class="row"><span>Size (pt)</span><input type="number" id="bSize" min="4" max="48" value="${b.size || 9}"></div>
-        <div class="row"><span>Line (mm)</span><input type="number" id="bLine" min="0" max="3" step="0.05" value="${b.line == null ? 0.35 : b.line}"></div>
-        <div class="row"><span>Width, height</span><span><input type="number" id="bW" value="${Math.round(b.w / p.dpi * 25.4)}">
-          <input type="number" id="bH" value="${Math.round(b.h / p.dpi * 25.4)}"> mm</span></div>
+        <div class="row"><span>Size (pt)</span><input class="num" inputmode="decimal" id="bSize" min="4" max="48" value="${b.size || 9}"></div>
+        <div class="row"><span>Line (mm)</span><input class="num" inputmode="decimal" id="bLine" min="0" max="3" step="0.05" value="${b.line == null ? 0.35 : b.line}"></div>
+        <div class="row"><span>Width, height</span><span><input class="num" inputmode="decimal" id="bW" value="${Math.round(b.w / p.dpi * 25.4)}">
+          <input class="num" inputmode="decimal" id="bH" value="${Math.round(b.h / p.dpi * 25.4)}"> mm</span></div>
         <div class="btns"><button id="bFront">To front</button><button class="danger" id="bDel">Delete</button></div>
         <p class="note">Drag the bubble to move it; drag the blue dot to aim the tail at the speaker.</p>`;
       $("bType").onchange = upd((t) => { b.type = t.value; if (!b.tail && b.type !== "caption") b.tail = { x: b.x, y: b.y + b.h * 1.4 }; });
@@ -352,9 +352,9 @@
     const [W, H] = dims(p);
     $("props").innerHTML = `
       <div class="row"><span>Size</span><select id="pgSize">${Object.entries(SIZES).map(([k, z]) => `<option value="${k}" ${k === p.size ? "selected" : ""}>${z.name}</option>`).join("")}</select></div>
-      <div class="row"><span>DPI</span><input type="number" id="pgDpi" value="${p.dpi}"></div>
-      <div class="row"><span>Bleed, margin</span><span><input type="number" id="pgBleed" value="${p.bleed}"> <input type="number" id="pgMargin" value="${p.margin}"> mm</span></div>
-      <div class="row"><span>Gutter, border</span><span><input type="number" id="pgGutter" step="0.5" value="${p.gutter}"> <input type="number" id="pgBorder" step="0.1" value="${p.border}"> mm</span></div>
+      <div class="row"><span>DPI</span><input class="num" inputmode="decimal" id="pgDpi" value="${p.dpi}"></div>
+      <div class="row"><span>Bleed, margin</span><span><input class="num" inputmode="decimal" id="pgBleed" value="${p.bleed}"> <input class="num" inputmode="decimal" id="pgMargin" value="${p.margin}"> mm</span></div>
+      <div class="row"><span>Gutter, border</span><span><input class="num" inputmode="decimal" id="pgGutter" step="0.5" value="${p.gutter}"> <input class="num" inputmode="decimal" id="pgBorder" step="0.1" value="${p.border}"> mm</span></div>
       <div class="row"><span>Reading</span><select id="pgDir"><option value="ltr" ${p.dir === "ltr" ? "selected" : ""}>left to right</option>
         <option value="rtl" ${p.dir === "rtl" ? "selected" : ""}>right to left (manga)</option></select></div>
       <div class="row"><span>Layout</span><select id="pgTpl">${Object.entries(TEMPLATES).map(([k, t]) => `<option value="${k}" ${k === p.template ? "selected" : ""}>${t.name}</option>`).join("")}
@@ -407,7 +407,7 @@
   }
 
   // ---------- page list / mode ----------
-  function renderPageBar() { CS.renderPanelList(); }
+  function renderPageBar() { CS.renderPanelList(); CS.renderFinish(); }
   const refresh = () => { renderPageBar(); CS.fit(); CS.renderLayers(); CS.renderProps(); CS.draw(); };
   const pageById = (id) => (S.project.pages || []).find((p) => p.id === id) || page();
   function selectPage(id) { S.pageId = id; S.psel = null; refresh(); }

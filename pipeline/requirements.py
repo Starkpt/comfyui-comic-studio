@@ -29,14 +29,16 @@ def missing_node_packs(loaded_node_types):
 
 HF = "https://huggingface.co/"
 # folder: under ComfyUI/models/ (key = the folder_paths name when it differs). file: the name the app uses.
-# url: direct download (None = manual: page opens in the browser, e.g. Civitai needs a login).
+# url: direct download (None = manual). page: opens in the browser when there is no url or its download fails.
 # need: "required" | "training" | "optional". "project" = the file name comes from bank/project.yaml.
 # root "aux": the folder is under the ControlNet Aux pack's model folder (its ckpts/, where the pack looks first)
 # instead of ComfyUI/models/. files: a model made of several files; "file" is then its folder, present when all are.
 MODELS = [
     {"id": "checkpoint", "folder": "checkpoints", "file": "Diving-Illustrious Anime_v13+VAE.safetensors", "gb": 6.6,
-     "project": "generation.checkpoint", "need": "required", "url": None,
-     "page": "https://civitai.com/api/download/models/2161441",   # Civitai, model version 2161441 (log in to download)
+     "project": "generation.checkpoint", "need": "required",
+     # Civitai, model version 2161441: downloads without login today; the uploader can require one, then "page" is the
+     # way (the browser, logged in), and the setup check says so
+     "url": "https://civitai.com/api/download/models/2161441", "page": "https://civitai.com/api/download/models/2161441",
      "for": "every character, location and panel render (any Illustrious/NoobAI checkpoint works: set it in project.yaml)"},
     {"id": "training_base", "folder": "checkpoints", "file": "NoobAI-XL-v1.1.safetensors", "gb": 6.8,
      "project": "generation.training_base", "need": "training",

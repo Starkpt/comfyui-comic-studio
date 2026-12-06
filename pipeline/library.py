@@ -35,6 +35,19 @@ BASE_LAYER["other"] = ["grey tank top", "grey bike shorts", "barefoot"]
 BASE_NEG["other"] = ["jacket", "dress", "skirt", "pants"]
 
 
+def base_layer(a):
+    """The base layer for a character, fitted to its race's lower body (body.yaml race field "lower"): a fish / snake
+    tail or a horse body gets the top only, bird legs no "barefoot"."""
+    pos, idx = BASE_LAYER[gender_of(a)], index("body")
+    lower = next((idx[p["id"]][0].get("lower") for p in a.get("picks") or [] if p.get("d") == "body" and p.get("id") in idx
+                  and idx[p["id"]][0].get("lower")), None)
+    if lower in ("tail", "horse"):
+        return pos[:1]
+    if lower == "bird":
+        return [t for t in pos if t != "barefoot"]
+    return pos
+
+
 def gender_of(a):
     """male / female / other from a character's body picks (female when none is picked, as before)."""
     for p in a.get("picks") or []:
@@ -228,7 +241,8 @@ def save_asset(kind, data):
     old = _yload(os.path.join(p, "asset.yaml"), {}) or {}
     a.setdefault("created", old.get("created") or time.strftime("%Y-%m-%d %H:%M"))
     a["updated"] = time.strftime("%Y-%m-%d %H:%M")
-    for keep in ("lora", "trigger", "preview", "refs", "dataset", "training"):   # set by renders/training, not the form
+    for keep in ("lora", "trigger", "preview", "refs", "dataset", "training",    # set by renders/training, not the form
+                 "outfits", "default_outfit", "identity_natural", "detailer_tags", "palette", "imported_from"):  # Library-only fields
         if keep in old and keep not in a:
             a[keep] = old[keep]
     a.setdefault("trigger", a["id"] if "_" in a["id"] else f"{a['id']}_{kind}")   # unique word, not a real tag
@@ -349,7 +363,7 @@ def assemble(a, depth=0):
     if a.get("kind") == "character" and depth == 0:
         if a.get("base_layer", True) and not any(w.get("kind") == "clothing" for w in a.get("wear") or []) and \
                 not any(p["d"] == "clothing" for p in picks):
-            pos += BASE_LAYER[g]                       # neutral base layer (switchable per character)
+            pos += base_layer(a)                       # neutral base layer (switchable per character)
             neg += BASE_NEG[g]
         for w in a.get("wear") or []:
             try:
@@ -402,43 +416,148 @@ def unexport_character(aid):
 
 def export_character(aid):
     """Writes bank/characters/<id>/character.yaml from a creator character, so it appears in Panel mode.
-    Identity = body/face/hair/accessory picks; one outfit "creator" = clothing picks + worn clothing/accessory assets.
-    Never overwrites a hand-written character (only files marked source: creator)."""
+    Identity = body/face/hair/accessory picks (+ extra tags); outfits = the asset's named outfits (Library > Outfits:
+    text with {slot} color slots, imported from hand-written characters or added there) plus an outfit "creator" from
+    the clothing picks + worn clothing/accessory assets when there are any.
+    Never overwrites a hand-written character, except the one an asset was imported from (its file is kept as
+    character.original.yaml the first time)."""
+    import shutil
     a = get_asset("character", aid)
     cdir = os.path.join(BANK, "characters", aid)
     cfile = os.path.join(cdir, "character.yaml")
     old = _yload(cfile, {}) or {}
     if old and old.get("source") != "creator":
-        raise ValueError(f"bank/characters/{aid} is a hand-written character; rename this asset to export it")
+        if a.get("imported_from") != aid:
+            raise ValueError(f"bank/characters/{aid} is a hand-written character; rename this asset to export it")
+        backup = os.path.join(cdir, "character.original.yaml")
+        if not os.path.isfile(backup):
+            shutil.copy2(cfile, backup)
     ident = assemble(dict(a, picks=[p for p in a.get("picks") or [] if p["d"] in IDENTITY_DOMAINS], wear=[],
                           base_layer=False))
     dress = assemble({"kind": "character", "picks": [p for p in a.get("picks") or [] if p["d"] == "clothing"],
                       "wear": [w for w in a.get("wear") or [] if w["kind"] in ("clothing", "accessory")], "base_layer": False})
     items = assemble({"kind": "character", "picks": [p for p in a.get("picks") or [] if p["d"] == "items"],
                       "wear": [w for w in a.get("wear") or [] if w["kind"] == "item"], "base_layer": False})
-    outfit_tags = dress["pos"] or (", ".join(BASE_LAYER[gender_of(a)]) if a.get("base_layer", True) else "")
-    var = {"tags": "", "natural": "", "outfits": ["creator"], "forms": []}
+    named = {k: _clean_outfit(o) for k, o in (a.get("outfits") or {}).items() if k and isinstance(o, dict)}
+    outfits = {}
+    if dress["pos"] or items["pos"] or not named:
+        outfit_tags = dress["pos"] or (", ".join(base_layer(a)) if a.get("base_layer", True) else "")
+        outfits["creator"] = {"tags": ", ".join(x for x in (outfit_tags, items["pos"]) if x), "negative": dress["neg"], "colors": {}}
+    outfits.update(named)
+    order = list(outfits)
+    if a.get("default_outfit") in outfits:                     # the first outfit of the variant is the default
+        order.remove(a["default_outfit"]); order.insert(0, a["default_outfit"])
+    ov = ((old.get("variants") or {}).get("main") or {}) if old else {}
+    var = {"tags": "", "natural": "", "outfits": order, "forms": list(ov.get("forms") or [])}
     if a.get("lora"):
-        var["lora"] = {"file": a["lora"], "trigger": a.get("trigger") or aid, "strength": {"model": 0.85, "clip": 0.85},
+        ol = ov.get("lora") or {}
+        var["lora"] = {"file": a["lora"], "trigger": a.get("trigger") or aid,
+                       "strength": ol.get("strength") if ol.get("file") == a["lora"] and ol.get("strength") else {"model": 0.85, "clip": 0.85},
                        "status": "trained"}
+        if ol.get("file") == a["lora"] and ol.get("trained_on"):
+            var["lora"]["trained_on"] = ol["trained_on"]
+    for k in ("refs", "dataset"):                              # reference / dataset folders inside bank/characters/<id>
+        if ov.get(k):
+            var[k] = ov[k]
+    identity = {"height_m": float(a.get("height_m") or 1.7), "tags": ident["pos"],
+                "natural": (a.get("identity_natural") or "").strip() or ident["natural"], "negative": ident["neg"]}
+    if a.get("palette"):
+        identity["palette"] = a["palette"]
     c = {
         "id": aid, "name": a["name"], "source": "creator", "version": 1,
-        "identity": {"height_m": float(a.get("height_m") or 1.7), "tags": ident["pos"], "natural": ident["natural"],
-                     "negative": ident["neg"]},
+        "identity": identity,
         "variants": {"default": "main", "main": var},
-        "forms": {},
-        "outfits": {"creator": {"tags": ", ".join(x for x in (outfit_tags, items["pos"]) if x),
-                                "negative": dress["neg"], "colors": {}}},
+        "forms": old.get("forms") or {},
+        "outfits": outfits,
         "expressions": (old.get("expressions") or {"neutral": "expressionless, closed mouth", "smile": "smile",
                                                     "angry": "angry, frown", "sad": "sad", "surprised": "surprised, open mouth"}),
-        "items": [],
-        "detailer": {"tags": ident["pos"]},
+        "items": old.get("items") or [],
+        "detailer": {"tags": (a.get("detailer_tags") or "").strip() or ident["pos"]},
         "sides": assemble(a)["sides"],
         "notes": f"Exported from the Create mode ({time.strftime('%Y-%m-%d %H:%M')}). Edit the asset in Create mode and "
                  "export again; changes made here are overwritten.",
     }
     _ysave(cfile, c, "# Generated by the Comic Studio creator (bank/assets/character). Re-export overwrites it.\n")
     return {"ok": True, "path": f"bank/characters/{aid}/character.yaml"}
+
+
+def _clean_outfit(o):
+    """A named outfit as the panel bank reads it: tags / natural / negative text with {slot} placeholders and
+    colors {slot: [default, other options...]}. Slots used in the text but missing from colors get an empty default."""
+    out = {k: str(o.get(k) or "").strip() for k in ("tags", "natural", "negative")}
+    colors = {}
+    for k, v in (o.get("colors") or {}).items():
+        vals = [str(x).strip() for x in (v if isinstance(v, list) else str(v).split(",")) if str(x).strip()]
+        if re.fullmatch(r"[a-z0-9_]+", str(k)) and vals:
+            colors[str(k)] = vals
+    for k in re.findall(r"\{([a-z0-9_]+)\}", " ".join(out.values())):
+        colors.setdefault(k, [k.replace("_", " ")])
+    out["colors"] = colors
+    if o.get("ref"):
+        out["ref"] = o["ref"]
+    return {k: v for k, v in out.items() if v or k in ("tags", "colors")}
+
+
+def import_bank_character(cid, overwrite=False):
+    """A hand-written Panel character (bank/characters/<id>, source: original) -> an editable creator asset with the
+    same id. Identity tags become creator options where an option's tags are all there (unweighted); everything else
+    stays as extra tags, so the prompt keeps every tag. Named outfits (with color slots), the description, detailer
+    tags, palette, LoRA and the turnaround / face references come along. Then it is exported back to Panel mode
+    (export_character keeps the old file as character.original.yaml). Forms and items stay in the Panel file."""
+    import shutil
+    c = _yload(os.path.join(BANK, "characters", cid, "character.yaml"))
+    if not c:
+        raise KeyError(f"no panel character {cid}")
+    apath = _apath("character", cid)
+    if os.path.isfile(os.path.join(apath, "asset.yaml")) and not overwrite:
+        raise ValueError(f"an asset {cid} already exists")
+    idt = c.get("identity") or {}
+    tags = _split(idt.get("tags"))
+    plain = {t.lower() for t in tags if not _WEIGHTED.match(t)}
+    g = "male" if "1boy" in plain else "other" if not ({"1girl"} & plain) and "1other" in plain else "female"
+    picks, covered = [], set()
+    for d in IDENTITY_DOMAINS:
+        cands = []
+        for nid, (n, _pid) in index(d).items():
+            if n.get("id") != nid or n.get("side"):
+                continue                                     # aliases, one-sided marks
+            tbg = n.get("tags_by_gender") or {}
+            raw = _split(tbg.get(g, n.get("tags")))
+            ot = [t.lower() for t in raw]
+            if ot and not any(_WEIGHTED.match(t) for t in raw) and all(t in plain for t in ot):   # exact tags only
+                cands.append((len(ot), nid, ot))
+        for _n, nid, ot in sorted(cands, key=lambda x: -x[0]):
+            if any(t not in covered for t in ot):
+                picks.append({"d": d, "id": nid}); covered.update(ot)
+    if not any(p["d"] == "body" and p["id"] in ("male", "female", "other") for p in picks):
+        picks.insert(0, {"d": "body", "id": g})               # gender decides the per-gender option tags
+    extra = [t for t in tags if _WEIGHTED.match(t) or t.lower() not in covered]
+    v = ((c.get("variants") or {}).get((c.get("variants") or {}).get("default") or "main")) or {}
+    vl = v.get("lora") or {}
+    order = list(v.get("outfits") or []) or list(c.get("outfits") or {})
+    a = {
+        "id": cid, "name": c.get("name") or cid, "height_m": idt.get("height_m") or 1.7, "base_layer": False,
+        "picks": picks, "wear": [], "extra_tags": ", ".join(extra), "extra_neg": idt.get("negative") or "",
+        "identity_natural": idt.get("natural") or "", "detailer_tags": (c.get("detailer") or {}).get("tags") or "",
+        "outfits": {k: _clean_outfit(o) for k, o in (c.get("outfits") or {}).items()},
+        "default_outfit": order[0] if order else None,
+        "notes": c.get("notes") or "", "imported_from": cid,
+    }
+    if idt.get("palette"):
+        a["palette"] = idt["palette"]
+    if vl.get("file") and vl.get("status") == "trained":
+        a["lora"], a["trigger"] = vl["file"], vl.get("trigger") or cid
+    a = save_asset("character", a)
+    refs, vrefs = [], os.path.join(BANK, "characters", cid, v.get("refs") or "refs/main")
+    for f, role in (("turnaround.png", "turnaround"), ("face.png", "face")):
+        src = os.path.join(vrefs, f)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(apath, "refs", f"{role}_001.png"))
+            refs.append({"file": f"{role}_001.png", "role": role, "t": time.strftime("%Y-%m-%d %H:%M")})
+    if refs:
+        update_fields("character", cid, refs=refs, preview=refs[0]["file"])
+    export_character(cid)
+    return get_asset("character", cid)
 
 
 def attach_ref(kind, aid, src_path, role="preview", seed=None, make_main=False, label=None):

@@ -3,7 +3,6 @@
   "use strict";
   const C = window.CSCreate, $ = (id) => document.getElementById(id);
   const esc = (s) => C.esc(s);
-  const clientId = "comic-create-" + Math.random().toString(36).slice(2);
   const MODES = {
     character: [["preview", "Full body"], ["turnaround", "Turnaround sheet"], ["face", "Face close-up"]],
     clothing: [["preview", "Worn"], ["flat", "Laid out"]],
@@ -16,27 +15,11 @@
 
   async function runJob(recipe, body, onMsg) {
     const rec = await C.send("POST", `/comic/api/recipe/${recipe}`, body);
-    const pr = await fetch("/prompt", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: rec.prompt, client_id: clientId }) });
-    const pj = await pr.json();
-    if (!pr.ok || !pj.prompt_id) throw new Error(pj.error ? (pj.error.message || JSON.stringify(pj.error)) : "ComfyUI rejected the job");
-    const t0 = Date.now();
-    for (;;) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const h = await C.api(`/history/${pj.prompt_id}`), e = h[pj.prompt_id];
-      if (!e) {
-        const q = await C.api("/queue");
-        onMsg(`${q.queue_running.some((x) => x[1] === pj.prompt_id) ? "rendering" : "waiting in queue"} ${Math.round((Date.now() - t0) / 1000)}s`);
-        continue;
-      }
-      if (e.status && e.status.status_str === "error") {
-        const m = (e.status.messages || []).find((x) => x[0] === "execution_error");
-        throw new Error(m ? `${m[1].node_type}: ${m[1].exception_message}` : "render failed");
-      }
-      const im = ((e.outputs[rec.output_node] || {}).images || [])[0];
-      if (!im) throw new Error("finished without an image");
-      return { image: im, url: `/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder)}&type=${im.type}` };
-    }
+    const a = body && body.asset, label = (a && (a.name || a.id)) ? `${a.name || a.id}: ${recipe.replace(/^asset_/, "").replace(/_/g, " ")}` : recipe.replace(/_/g, " ");
+    const e = await CSQueue.run(rec.prompt, { label, kind: recipe.replace(/_/g, " "), onMsg: onMsg || (() => {}) });
+    const im = ((e.outputs[rec.output_node] || {}).images || [])[0];
+    if (!im) throw new Error("finished without an image");
+    return { image: im, url: CSQueue.view(im) };
   }
   C.runJob = runJob;
 

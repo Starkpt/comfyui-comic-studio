@@ -70,8 +70,6 @@
     <span id="scene" class="scene"></span>
   </span>
   <span class="grow"></span>
-  <button id="makePanel" class="primary panelonly nocreate" title="Compose the rendered characters on the plate, blend the edges, add shadows, 2x + faces">Make Panel</button>
-  <button id="pageExport" class="primary pageonly" title="Export the page as PNG at full print resolution">Export PNG</button>
 </header>
 
 <!-- row 4: location (Panel mode only) -->
@@ -106,10 +104,14 @@
     <div id="plItems"></div>
   </aside>
 
+  <aside id="placeSide"></aside>
+
   <main id="stage">
     <canvas id="canvas"></canvas>
     <div id="charPal" class="float">
-      <h3>Characters</h3>
+      <h3><span>Characters</span><span class="grow"></span>
+        <button id="palDock" class="mini" type="button"></button>
+        <button id="palClose" class="mini" type="button" title="Hide the list (click the Place tool or press P to show it again)">&#x2715;</button></h3>
       <div class="sbody"><div id="chars"></div>
         <p class="note">Pick a character, then click the floor; the size comes from their height and the scene scale.
           Crowd: drag an area on the floor instead.</p></div>
@@ -125,7 +127,7 @@
 
   <aside id="panels">
     <section id="secLayers">
-      <h3>Layers<span class="grow"></span><button id="renderAll" class="mini panelonly" title="Render every visible character/pair/crowd that is new or changed">Render all new/changed</button></h3>
+      <h3>Layers</h3>
       <div id="layers"></div>
     </section>
     <div id="secGrip" title="Drag to resize"></div>
@@ -133,6 +135,21 @@
       <h3>Properties</h3>
       <div id="props"><p class="note">Select a layer.</p></div>
     </section>
+    <!-- Finish: the same footer in every mode (Assets has its own copies): prompt / summary + the actions that complete the work -->
+    <div id="secFinish" class="cr-rfoot finish">
+      <h4><span class="panelonly">Finish panel</span><span class="pageonly">Finish page</span></h4>
+      <div id="finInfo" class="fin-info"></div>
+      <div id="finPrompt" class="panelonly fin-prompt"></div>
+      <div id="finLayer" class="panelonly fin-layer btns" hidden></div>
+      <div class="btns panelonly">
+        <button id="renderAll" title="Render every visible character / pair / crowd that is new or changed">Render all new/changed</button>
+        <button id="makePanel" class="primary" title="Compose the rendered characters on the plate, blend the edges, add shadows, 2x + faces">Make Panel</button>
+        <button id="panelExport" title="Download the finished panel (the newest visible panel layer, or the selected one) as PNG">Export image</button>
+      </div>
+      <div class="btns pageonly">
+        <button id="pageExport" class="primary" title="Export the page as PNG at full print resolution">Export PNG</button>
+      </div>
+    </div>
   </aside>
 
   <div id="create"></div>
@@ -140,6 +157,7 @@
 </div>
 
 <script src="/comic/static/sidebar.js"></script>
+<script src="/comic/static/queue.js"></script>
 <script src="/comic/static/setup.js"></script>
 <script src="/comic/static/studio.js"></script>
 <script src="/comic/static/pages.js"></script>
@@ -151,6 +169,8 @@
 <script src="/comic/static/create_char.js"></script>
 <script src="/comic/static/create_flow.js"></script>
 <script src="/comic/static/create_pose.js"></script>
+<script src="/comic/static/create_poses.js"></script>
 <script src="/comic/static/create_new.js"></script>
+<script src="/comic/static/nav.js"></script>
 </body>
 </html>

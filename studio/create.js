@@ -7,7 +7,7 @@
   const api = (p, opt) => fetch(p, opt).then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `${p}: ${r.status}`); return j; });
   const send = (method, p, body) => api(p, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   const fmt = (n) => n == null ? "" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
-  const KIND_LABEL = { character: "Character", clothing: "Clothing", accessory: "Accessory", item: "Item", location: "Location", creature: "Creature" };
+  const KIND_LABEL = { character: "Character", clothing: "Clothing", accessory: "Accessory", item: "Item", location: "Location", creature: "Creature", pose: "Pose" };
   const IC = {                                 // small stroke icons (no icon library)
     edit: `<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg>`,
     quick: `<svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>`,
@@ -20,7 +20,8 @@
 
   // Library sections (left sidebar); Items groups clothing, accessories and objects
   const SECTIONS = { characters: ["Characters", ["character"]], locations: ["Locations", ["location"]],
-                     items: ["Items", ["clothing", "accessory", "item"]], creatures: ["Creatures", ["creature"]] };
+                     items: ["Items", ["clothing", "accessory", "item"]], creatures: ["Creatures", ["creature"]],
+                     poses: ["Poses", ["pose"]] };            // Poses: create_poses.js (pose library + catalog review)
   const ITEM_LABEL = { clothing: "Clothing", accessory: "Accessories", item: "Objects" };
   const sectionOf = (k) => Object.keys(SECTIONS).find((s) => SECTIONS[s][1].includes(k)) || "characters";
   const DOM_LABEL = { creatures: "Creatures", body: "Body", face: "Face", hair: "Hair", clothing: "Clothing", accessories: "Accessories", items: "Items", location: "Location" };
@@ -64,7 +65,10 @@
     await ensureTree(C.dom);
     render();
   }
-  async function loadAssets() { C.allAssets = await api("/comic/api/assets"); C.assets = C.allAssets.filter((a) => a.kind === C.kind); }
+  async function loadAssets() {
+    C.allAssets = await api("/comic/api/assets"); C.assets = C.allAssets.filter((a) => a.kind === C.kind);
+    if (C.kind === "character") C.importable = await api("/comic/api/asset_importable").catch(() => []);
+  }
   async function ensureTree(dom, force) {
     if (C.trees[dom] && !force) return;
     const t = await api(`/comic/api/taxonomy/${dom}${C.showHidden ? "?hidden=1" : ""}`);
@@ -161,13 +165,20 @@
   async function switchKind(k) {
     if (k === C.kind) return;
     if (C.dirty && !confirm("Discard the unsaved changes of this draft?")) return;
+    if (k === "pose") { C.kind = "pose"; C.dirty = false; return render(); }
     newDraft(k); await loadAssets(); await ensureTree(C.dom); render();
   }
   function render() {
     const sec = sectionOf(C.kind), kinds = SECTIONS[sec][1], one = KIND_LABEL[C.kind].toLowerCase();
+    const kindsBar = `<div class="cr-kinds">${Object.entries(SECTIONS).map(([s, [lab]]) => `<button data-s="${s}" class="${s === sec ? "active" : ""}">${lab}</button>`).join("")}</div>`;
+    const wireKinds = () => document.querySelectorAll(".cr-kinds button").forEach((b) => b.onclick = () => {
+      const s = b.dataset.s; if (s === sec) return;
+      switchKind(SECTIONS[s][1][0]);
+    });
+    if (C.kind === "pose") return window.CSPoses.render($("create"), kindsBar, wireKinds);
     $("create").innerHTML = `
       <div class="cr-col cr-left">
-        <div class="cr-kinds">${Object.entries(SECTIONS).map(([s, [lab]]) => `<button data-s="${s}" class="${s === sec ? "active" : ""}">${lab}</button>`).join("")}</div>
+        ${kindsBar}
         ${kinds.length > 1 ? `<div class="cr-sub">${kinds.map((k) => `<button data-k="${k}" class="${k === C.kind ? "active" : ""}">${ITEM_LABEL[k]}</button>`).join("")}</div>` : ""}
         <div class="cr-search"><input id="crAQ" placeholder="Search ${sec === "items" ? ITEM_LABEL[C.kind].toLowerCase() : SECTIONS[sec][0].toLowerCase()} by name..." value="${esc(C.aq)}">
           <button id="crNew" title="New ${one}">+ New</button></div>
@@ -193,10 +204,7 @@
           <div id="crMsg" class="cr-msg"></div>
         </div>
       </div>`;
-    document.querySelectorAll(".cr-kinds button").forEach((b) => b.onclick = () => {
-      const s = b.dataset.s; if (s === sec) return;
-      switchKind(SECTIONS[s][1][0]);
-    });
+    wireKinds();
     document.querySelectorAll(".cr-sub button").forEach((b) => b.onclick = () => switchKind(b.dataset.k));
     document.querySelectorAll(".cr-rtabs button").forEach((b) => b.onclick = () => {
       C.rtab = b.dataset.t; localStorage.setItem("comicStudio.createTab", C.rtab);
@@ -227,6 +235,15 @@
         <span class="ac"><button data-a="edit" title="Edit (Create tab)">${IC.edit}</button><button data-a="quick" title="Quick edit (sidebar)">${IC.quick}</button><button data-a="dup" title="Duplicate">&#x29C9;</button><button data-a="del" class="del" title="Delete">${IC.del}</button></span>
       </div>`).join("")
       : `<p class="note">${C.assets.length ? "No name matches." : "None yet. Pick options (right sidebar, Options tab) and Save."}</p>`;
+    if (C.kind === "character" && (C.importable || []).length) el.insertAdjacentHTML("beforeend", `
+      <div class="cr-import"><div class="note">Hand-written Panel characters, not in Assets yet:</div>
+        ${C.importable.map((c) => `<div class="row"><span>${esc(c.name)}</span><button class="mini" data-imp="${c.id}"
+          title="Make it an editable Assets character (same id). Its Panel file is rebuilt from the asset; the original is kept as character.original.yaml${c.forms || c.items ? ". Its forms / items stay as they are in the Panel file" : ""}">Import</button></div>`).join("")}</div>`);
+    el.querySelectorAll("[data-imp]").forEach((b) => b.onclick = async (e) => {
+      e.stopPropagation(); b.disabled = true; b.textContent = "importing...";
+      try { const a = await send("POST", `/comic/api/asset_import/${b.dataset.imp}`, {}); await loadAssets(); await openAsset("character", a.id); flash(`Imported "${a.name}". Check its outfits and prompt.`); }
+      catch (err) { flash("Import failed: " + err.message, true); b.disabled = false; b.textContent = "Import"; }
+    });
     el.querySelectorAll(".cr-asset").forEach((r) => r.onclick = async (e) => {
       const a = (e.target.closest("button[data-a]") || {}).dataset, id = r.dataset.id;
       if (a && a.a === "del") return deleteAsset(id);
@@ -324,7 +341,7 @@
       ${["clothing", "accessory", "item"].includes(C.kind) ? `<div class="row"><span>Color</span><input id="crColor" value="${esc(D.color || "")}" placeholder="e.g. black, navy blue, gold"></div>` : ""}
       ${C.kind === "location" ? `<div class="row"><span>Aspect</span><select id="crAspect">${["portrait", "landscape", "square", "wide", "tall"].map((x) =>
         `<option ${x === (D.aspect || "portrait") ? "selected" : ""}>${x}</option>`).join("")}</select></div>` : ""}
-      ${isChar ? `<div class="row"><span>Height</span><span><input type="number" step="0.01" id="crH" value="${D.height_m || 1.7}"> m</span></div>
+      ${isChar ? `<div class="row"><span>Height</span><span><input class="num" inputmode="decimal" step="0.01" id="crH" value="${D.height_m || 1.7}"> m</span></div>
         <div class="row"><span>Base layer</span><label class="chk"><input type="checkbox" id="crBase" ${D.base_layer !== false ? "checked" : ""}> plain underwear when nothing is worn</label></div>` : ""}
       <h4>Chosen options</h4>
       ${Object.keys(byDom).length ? Object.entries(byDom).map(([d, ps]) => `<div class="cr-chips"><span class="dl">${DOM_LABEL[d] || d}</span>${ps.map((p) => {
@@ -337,8 +354,11 @@
           const clash = a && a.slot && a.slot !== "other" && D.wear.some((v, j) => j !== i && (C.allAssets.find((x) => x.kind === v.kind && x.id === v.id) || {}).slot === a.slot);
           return `<span class="chip ${clash ? "clash" : ""}" data-w="${i}" title="${clash ? "Another piece uses the same slot" : ""}">${esc(a ? a.name : w.id)} <i class="tag">${esc(slot)}</i>${w.kind === "item" ? `<label class="chk" title="Held in hand"><input type="checkbox" data-held ${w.held !== false ? "checked" : ""}>held</label>` : ""}<a data-wx>&#x2715;</a></span>`; }).join("") || '<span class="note">nothing from the library yet</span>'}</div>
         ${wearable.length ? `<div class="row"><span>Add</span><select id="crWear"><option value="">choose a saved piece...</option>${wearable.map((a) => `<option value="${a.kind}/${a.id}">${KIND_LABEL[a.kind]}: ${esc(a.name)}</option>`).join("")}</select></div>` : `<p class="note">Saved clothing, accessories and items can be worn here.</p>`}` : ""}
+      ${isChar ? outfitsHtml(D) : ""}
       <h4>Extra</h4>
       <div class="row"><span>Tags</span><input id="crTags" value="${esc(D.extra_tags)}" placeholder="anything not in the lists"></div>
+      ${isChar ? `<div class="row"><span>Description</span><textarea id="crNat" rows="3" placeholder="natural-language description for the edit / compose steps (empty = built from the options)">${esc(D.identity_natural || "")}</textarea></div>
+      <div class="row"><span>Face detail</span><input id="crDet" value="${esc(D.detailer_tags || "")}" placeholder="tags for the face / hand re-detail pass (empty = the identity tags)"></div>` : ""}
       <div class="row"><span>Negative</span><input id="crNeg" value="${esc(D.extra_neg)}"></div>
       <div class="row"><span>Notes</span><input id="crNotes" value="${esc(D.notes)}"></div>
 `;
@@ -352,6 +372,9 @@
     $("crTags").onchange = upd((t) => (D.extra_tags = t.value));
     $("crNeg").onchange = upd((t) => (D.extra_neg = t.value));
     $("crNotes").onchange = upd((t) => (D.notes = t.value));
+    if ($("crNat")) $("crNat").onchange = upd((t) => (D.identity_natural = t.value));
+    if ($("crDet")) $("crDet").onchange = upd((t) => (D.detailer_tags = t.value));
+    if (isChar) wireOutfits(el, D, upd);
     el.querySelectorAll(".chip[data-id]").forEach((c) => {
       c.querySelector("[data-x]").onclick = () => togglePick(c.dataset.d, c.dataset.id);
       const s = c.querySelector("[data-side]"); if (s) s.onchange = () => { picked(c.dataset.d, c.dataset.id).side = s.value; changed(); };
@@ -363,6 +386,63 @@
     if ($("crWear")) $("crWear").onchange = (e) => { if (!e.target.value) return; const [kind, id] = e.target.value.split("/");
       D.wear = D.wear || []; if (!D.wear.some((w) => w.kind === kind && w.id === id)) D.wear.push({ kind, id }); changed(); };
     renderPrompt(); renderAssets();
+  }
+  // ---------------------------------------------------------------- named outfits (Panel mode)
+  // D.outfits = {name: {tags, natural, negative, colors: {slot: [default, other options...]}}}; text uses {slot}
+  const slotLines = (o) => Object.entries(o.colors || {}).map(([k, v]) => `${k}: ${(Array.isArray(v) ? v : [v]).join(", ")}`).join("\n");
+  function outfitsHtml(D) {
+    const O = D.outfits || {}, names = Object.keys(O), def = D.default_outfit && O[D.default_outfit] ? D.default_outfit : names[0];
+    const hasCreator = (D.picks || []).some((p) => p.d === "clothing") || (D.wear || []).some((w) => w.kind !== "item");
+    return `<h4>Outfits <span class="note">(Panel mode)</span></h4>
+      <p class="note">Each outfit is a choice in Panel mode's Outfit list. Write <code>{slot}</code> where a color goes, e.g.
+        <code>({top} shirt:1.2)</code>, and list the slot's colors below (first = default); Panel mode's Colors field
+        changes them per panel.${hasCreator ? " The clothes chosen above become one more outfit, \"creator\"." : ""}
+        Renaming an outfit breaks panels that use the old name.</p>
+      ${names.map((n) => { const o = O[n] || {}; return `
+      <details class="cr-outfit" data-o="${esc(n)}" ${names.length === 1 ? "open" : ""}>
+        <summary><b>${esc(n)}</b>${n === def ? ' <i class="tag">default</i>' : ""} <span class="note">${esc(Object.keys(o.colors || {}).join(", "))}</span></summary>
+        <div class="row"><span>Name</span><input data-f="name" value="${esc(n)}"></div>
+        <div class="row"><span>Tags</span><textarea data-f="tags" rows="3">${esc(o.tags || "")}</textarea></div>
+        <div class="row"><span>Description</span><textarea data-f="natural" rows="2">${esc(o.natural || "")}</textarea></div>
+        <div class="row"><span>Negative</span><textarea data-f="negative" rows="2">${esc(o.negative || "")}</textarea></div>
+        <div class="row"><span>Colors</span><textarea data-f="colors" rows="${Math.max(2, Object.keys(o.colors || {}).length)}" placeholder="top: white, light blue&#10;skirt: beige, cream">${esc(slotLines(o))}</textarea></div>
+        <div class="row"><span></span><span>${n === def ? "" : '<button class="mini" data-oa="def">Make default</button> '}<button class="mini" data-oa="del">Delete outfit</button></span></div>
+      </details>`; }).join("")}
+      <div class="row"><span></span><button class="mini" id="crAddOutfit">+ Add outfit</button></div>`;
+  }
+  function wireOutfits(el, D, upd) {
+    const parseSlots = (txt) => { const c = {};
+      txt.split("\n").forEach((line) => { const m = line.match(/^\s*([A-Za-z0-9_ ]+?)\s*[:=]\s*(.+)$/); if (!m) return;
+        const k = m[1].trim().toLowerCase().replace(/\s+/g, "_"), v = m[2].split(",").map((x) => x.trim()).filter(Boolean); if (v.length) c[k] = v; });
+      return c; };
+    el.querySelectorAll(".cr-outfit").forEach((box) => {
+      const n = box.dataset.o;
+      box.querySelectorAll("[data-f]").forEach((f) => f.onchange = upd((t) => {
+        const O = D.outfits = D.outfits || {}, o = O[n] = O[n] || {};
+        if (t.dataset.f === "name") {
+          const nn = t.value.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+          if (!nn || nn === n) { t.value = n; return; }
+          if (O[nn]) { alert(`There is already an outfit "${nn}".`); t.value = n; return; }
+          const copy = {}; Object.keys(O).forEach((k) => (copy[k === n ? nn : k] = O[k])); D.outfits = copy;
+          if (D.default_outfit === n) D.default_outfit = nn;
+          setTimeout(renderDraft, 0);
+        } else if (t.dataset.f === "colors") o.colors = parseSlots(t.value);
+        else o[t.dataset.f] = t.value;
+      }));
+      box.querySelectorAll("[data-oa]").forEach((b) => b.onclick = (e) => {
+        e.preventDefault();
+        if (b.dataset.oa === "def") D.default_outfit = n;
+        else { if (!confirm(`Delete the outfit "${n}"? Panels that use it will need another outfit.`)) return;
+          delete D.outfits[n]; if (D.default_outfit === n) D.default_outfit = Object.keys(D.outfits)[0] || null; }
+        C.dirty = true; renderDraft(); refreshPrompt();
+      });
+    });
+    $("crAddOutfit").onclick = () => {
+      const O = D.outfits = D.outfits || {}; let n = "outfit", i = 2; while (O[n]) n = `outfit_${i++}`;
+      O[n] = { tags: "", natural: "", negative: "", colors: {} }; if (!D.default_outfit) D.default_outfit = n;
+      C.dirty = true; renderDraft();
+      const box = el.querySelector(`.cr-outfit[data-o="${n}"]`); if (box) box.open = true;
+    };
   }
   function renderPrompt() {
     const el = $("crPrompt"); if (!el) return;

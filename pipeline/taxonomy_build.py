@@ -200,24 +200,27 @@ CURATED = {
             L("Tall", "", when={"gender": "male"}), L("Very tall", "tall female, long legs", when={"gender": "female"}),
             L("Very tall", "long legs", when={"gender": "male"}), L("Tall", "", when={"gender": "other"}),
             L("Very tall", "long legs", when={"gender": "other"})]},
-        {"label": "Somatotype", "pick": "one", "children": [
-            L("Ectomorph", "skinny", when={"gender": "male"}), L("Ectomorph", "skinny, narrow waist, long legs", when={"gender": "female"}),
-            L("Mesomorph", "toned male, broad shoulders", when={"gender": "male"}),
-            L("Mesomorph", "(toned:0.6)", when={"gender": "female"}), L("Ectomorph", "skinny", when={"gender": "other"}),
-            L("Mesomorph", "(toned:0.6), broad shoulders", when={"gender": "other"}), L("Endomorph", "plump, wide hips, thick thighs")]},
+        # Frame = proportions only (shoulders, waist, hips, limbs); muscle and fat are Composition, so any frame goes
+        # with any composition. Danbooru has few frame tags: broad shoulders, narrow waist, wide hips, long legs, petite.
+        {"label": "Frame", "pick": "one", "children": [
+            L("Petite", "petite", genders=["female", "other"]),
+            L("Long-limbed", "long legs"),
+            L("Broad", "broad shoulders, narrow waist", when={"gender": "male"}),
+            L("Broad", "broad shoulders", when={"gender": "female"}), L("Broad", "broad shoulders", when={"gender": "other"}),
+            L("Hourglass", "narrow waist, wide hips", genders=["female", "other"]),
+            L("Pear", "wide hips"),
+            L("Stocky", "stocky, broad shoulders, short legs")]},
         {"label": "Composition", "pick": "one", "children": [
-            L("Skinny", "skinny"), L("Slim", "(skinny:0.6)", when={"gender": "male"}), L("Slim", "narrow waist", when={"gender": "female"}),
-            L("Slender", "(skinny:0.8)", when={"gender": "male"}), L("Slender", "narrow waist, long legs", when={"gender": "female"}),
+            L("Skinny", "skinny"), L("Slim", "(skinny:0.6)"), L("Slender", "(skinny:0.8)"),
             L("Fit", "(toned male:0.7)", when={"gender": "male"}), L("Fit", "(toned:0.5)", when={"gender": "female"}),
             L("Athletic", "toned male, abs", when={"gender": "male"}), L("Athletic", "toned, abs", when={"gender": "female"}),
             L("Muscular", "muscular male", when={"gender": "male"}, children=[
                 L("Very muscular", "muscular male, large pectorals, biceps, veins")]),
             L("Muscular", "muscular female", when={"gender": "female"}, children=[
                 L("Very muscular", "muscular female, abs, biceps")]),
-            L("Slim", "(skinny:0.6)", when={"gender": "other"}), L("Slender", "(skinny:0.8)", when={"gender": "other"}),
             L("Fit", "(toned:0.5)", when={"gender": "other"}), L("Athletic", "toned", when={"gender": "other"}),
             L("Muscular", "muscular", when={"gender": "other"}),
-            L("Curvy", "curvy, wide hips, thick thighs"), L("Plump", "plump"),
+            L("Curvy", "curvy, thick thighs"), L("Plump", "plump"),
             L("Overweight", "fat man", when={"gender": "male"}), L("Overweight", "fat", when={"gender": "female"}),
             L("Overweight", "fat", when={"gender": "other"}),
             L("Obese", "obese")]},
@@ -431,6 +434,10 @@ def _tagset(n):
     return {n.get("tags") or ""} | set((n.get("tags_by_gender") or {}).values())
 
 
+# options replaced by others (not just re-labelled): old id -> new id, so saved picks keep working
+RENAMED = {"body": {"ectomorph": "long_limbed", "mesomorph": "broad", "endomorph": "pear", "somatotype": "frame"}}
+
+
 def aliases_for(old_tree, new_nodes):
     """Old option ids that no longer exist -> the new option with the same label/tags (saved picks keep working)."""
     def idx(ns, out):
@@ -505,6 +512,11 @@ def build():
         old_path = os.path.join(TAX, f"{dom}.yaml")
         old_tree = yaml.safe_load(open(old_path, encoding="utf-8")) if os.path.exists(old_path) else None
         al, lost = aliases_for(old_tree, nodes)
+        ren = RENAMED.get(dom, {})
+        old_al = (old_tree or {}).get("aliases") or {}
+        al = {a: ren.get(old_al.get(a), ren.get(b, b)) for a, b in al.items()}   # also old aliases that pointed at them
+        al.update(ren)                                  # explicit replacements win over the label / tag match
+        lost = [x for x in lost if x not in ren]
         tree = {"id": dom, "label": label, "version": 2, "nodes": nodes, "aliases": al}
         if lost:
             print(f"  {dom}: {len(lost)} old ids without a match:", lost[:12])

@@ -37,12 +37,15 @@ It runs locally on your computer inside ComfyUI and opens in the browser at **ht
 1. **ComfyUI** (the Comic Studio instance) must be running. Comic Studio is served by it on port 8188.
 2. Open **http://127.0.0.1:8188/comic** in your browser.
 3. **Setup check** (Documentation menu): lists the node packs and models the app needs and marks what is missing.
-   It opens by itself (once per browser session) when something required is missing. Missing node packs: install
-   them with ComfyUI Manager, then restart ComfyUI. Missing models: **Download** (or **Download all missing
+   It opens by itself (once per browser session) when something required is missing. Missing node packs: **Install**
+   (or **Install all missing**) clones them from GitHub into `custom_nodes/` and installs their Python packages after
+   you confirm, keeping torch, numpy and transformers at their current versions (needs git); then restart ComfyUI.
+   ComfyUI Manager works too. Missing models: **Download** (or **Download all missing
    required**) fetches them from Hugging Face into the right folder after you confirm (the folder is shown next to each
    model: ComfyUI's `models/...`, or the ControlNet Aux pack's own `ckpts/...` for DWPose and Depth Anything). Models
    made of several files (the object model) are fetched file by file into their own folder. The panel checkpoint
-   comes from Civitai, so its link opens in your browser (you need to be logged in). Downloads keep running when you
+   comes from Civitai; if Civitai asks for a login, the download fails with that message and a link: download it in
+   your browser (logged in), move it into `models/checkpoints`, press **Check again**. Downloads keep running when you
    close the window. The object model (OneFormer, 0.9 GB) is optional: only **Objects** (11.11) needs it.
 4. **First run on a new ComfyUI**: when there is no `ComfyUI/user/comic_bank` folder yet, the app creates it with the
    starter data: project defaults, option lists, the pose library with its gallery pictures, one location (an Office,
@@ -64,7 +67,7 @@ It runs locally on your computer inside ComfyUI and opens in the browser at **ht
 6. With the character selected, choose a **Pose** (or open the **Gallery…**), outfit and other settings on the right.
 7. Click **Render**. After about a minute the placeholder becomes the rendered, cut-out character.
 8. Add more characters, a crowd, a creature, the same way.
-9. Click **Make Panel** (top right): the characters are blended into the scene, upscaled and their faces and hands
+9. Click **Make Panel** (Finish section, bottom of the right sidebar): the characters are blended into the scene, upscaled and their faces and hands
    are detailed.
 10. Switch to **Page** mode, choose a layout, put the panel into a frame, add speech bubbles, **Export PNG**.
 
@@ -100,17 +103,46 @@ top-right) shows progress.
 
 - **Modes**: **Assets** (its own button on the left: Library and Create), then **Panel** (one panel at a time),
   **Page** (pages with frames and bubbles) and **Keyframes** (animation, coming soon; greyed out).
+- **Each mode has its own address**: `/comic/panel`, `/comic/page`, `/comic/assets/library`, `/comic/assets/create`
+  (after `http://127.0.0.1:8188`). The address follows the mode buttons, so the browser's **Back / Forward** switch
+  modes, a **reload** stays in the same mode, and a bookmark opens that mode directly. `/comic` opens Panel mode.
+  `/comic/keyframes` is reserved for the animation mode and opens Panel mode until then.
 - **Tools** (left strip): Move (V), Place character (P), Pan (H), Brush (B; E toggles the eraser), Crowd (C), and in
   Page mode the Bubble tool (T).
 - **Panels list** (left, Panel mode) / **Pages list** (Page mode): thumbnails; drag to reorder; pencil = rename,
   copy = duplicate, × = delete. **+ New panel** / **+ New page**. Toggle the list with **L**.
-- **Right sidebar**: **Layers** (top) and **Properties** (bottom). Drag the divider between them.
+- **Characters list** (Place tool, Panel mode): the characters, creatures and Crowd to place. It opens as a second
+  sidebar on the left when you pick the Place tool (P) and hides with the other tools. Click the Place tool again, or
+  the list's ×, to hide it while placing; **P** shows it again. The **float** button in its header turns it into a
+  box over the canvas: drag it by the header (a click on the header folds it), and the **dock** button puts it back as
+  a sidebar. The choice, the box position and the sidebar width are remembered.
+- **Right sidebar**: **Layers** (top) and **Properties** (middle); drag the divider between them. At the bottom, the
+  **Finish** section, the same in every mode: what the result will use and the buttons that complete the work.
+  - Panel mode, **Finish panel**: how many figures are rendered and how many still need a render, the Make Panel
+    options in use (Compose or paste + blend, fix hands, B&W), the **Compose** switch with its scene text (the same
+    setting as in the plate's properties), the **selected layer** with its **Render / Re-render** and **Delete**
+    buttons (Unpair for a pair; not shown for the plate or a group), and **Render all new/changed**, **Make Panel**,
+    **Export image** (downloads the newest visible finished panel, or the selected panel layer, as PNG).
+  - Page mode, **Finish page**: frames filled and bubbles, and **Export PNG**.
+  - Assets: the prompt and Save (Library), Save to Library (Create), Save to pose library (Create → Pose).
 - **All sidebars work the same way** (Panel, Page, Library and Create): drag the inner edge to make a sidebar wider or
   narrower (each has limits, e.g. the right sidebar 240–720 px, the panels list 140–250 px); **double-click the edge**
   for its default width. Widths are remembered. Most sidebars can also **collapse** to a thin rail: hover the inner
   edge and click the small arrow button; click the rail to open it again. (The panels list hides with **L** instead;
   Quick edit closes with its ×.) **View → Reset sidebar layout** restores every sidebar's default width and opens them.
 - **Minimap** (bottom right of the canvas, **M**): the whole picture with the visible area; click to jump.
+- **Render queue** (**Queue** button at the top right of the menu bar, or **Q**): every job the app sends to ComfyUI
+  (layer renders, edits, Make Panel, black & white, Assets renders, dataset pictures...) in one list. The button shows
+  how many jobs are waiting or running, with a thin progress line under it; it turns red when a job failed.
+  - **Running**: the current job with its sampler step (e.g. step 12/28) and time. **✕** stops it.
+  - **Waiting**: in the order ComfyUI will run them. **⤒** = to the top, **▲ / ▼** = one up / down, **✕** = remove.
+  - **Pause** holds this tab's waiting jobs (the running one finishes; new jobs wait too); **Resume** sends them back in
+    the same order. **Cancel all** stops and removes all of this tab's jobs.
+  - **Finished** (this session): a thumbnail and the time it took, or the error for a failed job. **Retry** runs a
+    failed or stopped layer render again. **Clear** empties the list.
+  - Jobs queued from elsewhere (ComfyUI's own graph page, another Comic Studio tab, the command-line scripts) are
+    listed too, greyed; they can be removed or stopped but not moved or paused. Stopping a job leaves the layer as
+    it was (no error).
 
 ---
 
@@ -152,6 +184,7 @@ Zoom in (**+**), Zoom out (**−**), Fit to window (**F**), Minimap (**M**), Res
 | T | Bubble tool (Page mode) |
 | Space (hold) | pan while held; mouse wheel = zoom |
 | F / M / L | fit / minimap / panels list |
+| Q | render queue (Esc closes it) |
 | F1 | this user manual |
 | + / − | zoom |
 | Del or Backspace | delete the selection |
@@ -164,8 +197,8 @@ Zoom in (**+**), Zoom out (**−**), Fit to window (**F**), Minimap (**M**), Res
 
 **Assets → Library** lists everything you have made.
 
-- **Sections**: Characters, Locations, Items (with sub-sections Clothing, Accessories, Objects) and Creatures.
-  Search by name at the top of the list.
+- **Sections**: Characters, Locations, Items (with sub-sections Clothing, Accessories, Objects), Creatures and
+  Poses (see below). Search by name at the top of the list.
 - Click an asset to see it in the center: its main picture and its **reference gallery** (all kept renders).
 - **Reference gallery**: grid or list view; **click a picture to view it full size** (arrow keys browse, Esc closes);
   the **checkbox** at its top left selects it; drag to reorder (newest first), delete selected
@@ -175,9 +208,57 @@ Zoom in (**+**), Zoom out (**−**), Fit to window (**F**), Minimap (**M**), Res
   tags, height or size) and Options (the full option tree, see 5.7).
 - **Use in panels** (characters): switches the character on for Panel mode (it appears in the Characters list there).
   Switch it off to hide it from Panel mode; nothing is deleted.
+- **Outfits** (characters, in Quick edit): the outfits Panel mode offers in its Outfit list. Each has a name, tags,
+  a description (for the edit / compose steps), negative tags and **color slots**: write `{slot}` in the text where a
+  color goes, e.g. `({top} shirt:1.2), ({skirt} skirt:1.2)`, and list each slot's colors, one slot per line
+  (`top: white, light blue, cream`; the first color is the default, and it is what panels render; a per-panel color
+  control is planned). The slot names are yours to choose. **+ Add outfit**, **Make default** (the first choice in Panel mode),
+  **Delete outfit**. Renaming or deleting an outfit breaks panels that use it. Clothes chosen in the options /
+  creator steps become one more outfit, "creator".
+- **Description** and **Face detail** (characters): the natural-language description used by the edit and compose
+  steps, and the tags for the face / hand re-detail pass. Empty = built from the options.
+- **Import** (under the Characters list): characters written by hand directly as Panel-mode files (not made in
+  Assets) are listed there. Import makes one an editable Assets character with the same id: its identity tags become
+  creator options where they match exactly (the rest stay as extra tags, so the prompt keeps every tag), and its
+  outfits with their color slots, description, face-detail tags, palette, LoRA and turnaround / face references come
+  along. Its Panel file is then rebuilt from the asset whenever you save; the original is kept next to it as
+  `character.original.yaml`. Forms and items (e.g. a transformation) stay as they are in the Panel file.
 - **Edit** reopens an asset in its step-by-step creator, with all choices restored, including assets that were made
   in the older Library editor.
 - **Duplicate** makes a copy to start a variation; **Delete** moves the asset to the trash folder.
+
+### Poses
+**Library → Poses** has two tabs.
+- **Library**: the poses the app uses (the ones in Panel mode → Pose). Each shows its figure and its skeleton (the
+  stick figure pose control follows). **Edit skeleton** opens the skeleton editor; poses that came with the app stay
+  as they are, so editing one saves your own copy (`my_...`). Your own poses can be replaced, mirrored, renamed and
+  deleted.
+- **Catalog**: every pose we know of (hundreds, from the option lists and comic poses), drawn as a blank figure from
+  four sides: front, three-quarter, side, back. Switch between **1 person** and **groups**, and between **Body**
+  (full and upper-body poses) and **Hands** (hand-gesture close-ups: picture references, no skeleton needed). The list
+  filter shows all, not reviewed, use, don't use, **needs fix**, or poses with views still missing. Under each figure
+  you see its skeleton with the figure's outline over it.
+  - **Needs fix**: a view with no skeleton, or whose skeleton lacks a whole limb, gets a red **fix** tag in the list
+    and "missing: wrists" (or knees, ...) under the view. Limbs can be legitimately hidden (hands behind the back, the
+    far arm in a side view): then press **OK as is**, and the view stops counting (**Undo** flags it again).
+    Otherwise fix it with **Edit skeleton** or **Re-render**.
+  - **Review**: **Use** / **Don't use** / **Undecided** and a note per pose. Keys: up / down = previous / next pose,
+    **y** use, **n** don't use, **u** undecided.
+  - **Edit skeleton**: when a limb is in the drawing but not in the skeleton (common on hard poses: a raised leg seen
+    from the side), drag the joints onto the outline. The old skeleton is kept in the tests folder.
+  - **Re-render**: when the drawing itself is broken (a tangled body), draw that view again with another seed. It
+    takes about 20 seconds (longer while other renders run). Only in a full Comic Studio repo checkout (it uses its
+    `tools/` folder).
+
+**The skeleton editor** shows the joints over a picture: the figure's outline (catalog) or the pose's figure
+(library); the slider sets how strong it is. **names** writes each joint's name next to it (R / L = the person's own
+right / left: in a back view their left is on your left). Drag a joint to move it; Alt+click removes one (a hidden
+arm), **+ joint** puts it back; **Mirror** flips left and right; **Reset** goes back to the saved skeleton. Saving
+keeps the 18 body joints; hand and face lines are dropped.
+
+Limitations: the skeletons are read from the drawings by DWPose, which misses limbs it can't see clearly (raised legs
+in side views, crossed limbs); the four views of a pose are drawn separately, so a loosely named pose (leg lift) can
+come out as four different poses; review is how these get caught.
 
 ### The reference characters
 Eight characters (Aria Windmere, Grok Ironjaw, Mika Tanaka, Unit K-7, Brannoc Stonebeard, Seraphine Lux, Kaito
@@ -202,7 +283,7 @@ Kurogane, Lady Vesper) are visual references for what the options look like when
 ### 5.1 Character
 | Step | Choices |
 |---|---|
-| **1 Base** | **Race** first (Human, Elf, Dark elf, Orc, Goblin, Dwarf, Angel, Demon, Succubus/Incubus, Oni, Vampire, Dragon-kin, Cat-, Fox-, Wolf- and Rabbit-folk, Anthro, Fairy, Merfolk, Lamia, Harpy, Centaur, Slime, Ghost, Undead, Android, Robot), then **Gender** (only the genders the race allows: Male, Female, Other), then **Somatotype** (lean / V-shaped / round frame) and **Composition** (skinny … muscular, overweight). |
+| **1 Base** | **Gender** first (Male, Female, Other), then **Race** (Human, Elf, Dark elf, Orc, Goblin, Dwarf, Angel, Demon, Succubus/Incubus, Oni, Vampire, Dragon-kin, Cat-, Fox-, Wolf- and Rabbit-folk, Anthro, Fairy, Merfolk, Lamia, Harpy, Centaur, Slime, Ghost, Undead, Android, Robot; races without that gender are greyed out, and a one-gender race such as Lamia or Robot sets the gender itself), then **Frame**, the proportions only (Petite, Long-limbed, Broad, Hourglass, Pear, Stocky; Petite and Hourglass not for male), and **Composition**, the muscle and fat on it (skinny … muscular, overweight). Both are optional and any frame goes with any composition. Characters saved with the old Somatotype open with the closest frame (Ectomorph → Long-limbed, Mesomorph → Broad, Endomorph → Pear). |
 | **2 Head** | hair length, style, texture, bangs, extras, color (a second color for multicolored hair), eyes, face shape, facial hair (male), expression, face marks |
 | **3 Body** | age, height (+ exact metres), skin tone, tan, chest, markings and tattoos, limbs (prosthetics, mechanical arm, wings…) |
 | **4 Outfit** | your saved clothing/accessory/item pieces, full outfits, top / outerwear / bottom / legwear / footwear (each with a color), headwear, accessories, held items |
@@ -337,6 +418,9 @@ framing and settings. **Duplicate panel** copies everything (handy for the next 
 ### Layers
 The **Layers** list shows the plate (background, locked), characters, pairs, creatures, crowds and finished panels.
 - Eye icon = visible / hidden; lock icon = locked.
+- Type icon (after the lock) = what the layer is: character, creature, pair, crowd, person (from a split crowd),
+  location plate, finished panel (its B&W and effect-line versions have their own), group; Page mode shows frame
+  and speech-bubble icons. Hover it for the name.
 - **Render** per layer; **Render all new/changed** renders every layer that is new or whose settings changed since
   its last render (a badge "changed since render" marks them).
 - Click a layer (or the figure on the canvas) to select it; its settings appear in **Properties**.
@@ -354,25 +438,28 @@ The **Layers** list shows the plate (background, locked), characters, pairs, cre
 
 ## 8. Panel mode: characters
 
-Select a character layer to see its **Properties**:
+Select a character layer to see its **Properties**, in groups split by a line (creatures use the same order):
 
 | Setting | Meaning |
 |---|---|
-| Height | the character's height in metres (from the bank; change it for a child, a giant…) |
-| Outfit | which of the character's outfits |
-| Items | their usual items, or none |
-| Colors | per-slot outfit colors, e.g. `top=forest green, skirt=beige` |
+| Group | which layer group it belongs to, or **+ New group…** |
+| Character, Height | the character, and their height in metres (from the bank; change it for a child, a giant…) |
+| Seed | the random seed; the dice gives a new one |
+| Version | earlier renders and edits of this layer (the last 12); pick one to switch back. **Pin** keeps a version for good (marked ★; pinned ones never drop out and survive deleting). **Delete this version** removes it from the list and shows the one before; **Delete the others** keeps only the shown version plus pinned ones. The pictures stay in output/. Pairs and crowds have the same row |
+| Outfit, Items | which of the character's outfits; their usual items, or none |
 | Pose | the pose (dropdown), **Gallery…** (visual pose picker, chapter 9), **From picture…** (pose from any image) |
 | Face toward | none / left / right: turned versions of poses where available, plus "looking to the side" |
-| Feet x, y | exact position of the feet on the plate |
 | Against wall | shown when Walls are found: puts the feet on that wall's stand line (11.10); "-" = free |
 | Behind objects | shown when Objects are found (11.11): on = nearer objects hide this character; off = always in front |
 | Seat | shown when seats are found (11.11): sit the character on a seat (moves them there, sitting pose) or "standing" |
+| Feet x, y | exact position of the feet on the plate |
 | Auto scale | size from height + depth (on) or by hand (off) |
-| Seed | the random seed; the dice gives a new one |
 | Extra tags | added to this character's prompt only (e.g. `smile, holding phone`) |
-| Version | earlier renders and edits of this layer (the last 12); pick one to switch back. **Pin** keeps a version for good (marked ★; pinned ones never drop out and survive deleting). **Delete this version** removes it from the list and shows the one before; **Delete the others** keeps only the shown version plus pinned ones. The pictures stay in output/. Pairs and crowds have the same row |
-| Render / Re-render, Flip, Delete | |
+
+- **Flip** (mirror left / right): the arrows icon in the character's row of the Layers list, just before its
+  **Render** button; it lights up while the layer is flipped.
+- **Render / Re-render** and **Delete** for the selected layer are in the **Finish** section at the bottom of the
+  sidebar (the row's Render button also works).
 
 - **Size by eye**: a small square on top of the selected character's head is a **size handle**; drag it to size the
   character by eye (Auto scale switches off). Then **Fit camera to this size** works out the camera height that makes
@@ -445,11 +532,11 @@ Press **C** and drag an area on the floor. A **crowd** layer plans background pe
 - **Split into people** (a rendered crowd): every person becomes their own layer, all in a new group "People (...)",
   in place of the crowd layer. Each person keeps the crowd's look and can then be handled on their own:
   - drag to move them along the floor (they resize with depth); drag the group to move everyone;
-  - **Pose**, **Look** (the prompt text, editable), **Seed**, **Re-render this person** (~1 min): only this person is
-    drawn again, where they stand, in the same light;
+  - **Pose**, **Look** (the prompt text, editable), **Seed**; **Re-render** (row button or Finish section, ~1 min): only
+    this person is drawn again, where they stand, in the same light;
   - **Edit by instruction** (Qwen, ~2 min): e.g. "make the jacket red", "make him wave"; the edit is done on a close
     crop of the person and put back in place;
-  - **Version**, **Behind objects** and **Delete** work as for characters.
+  - **Version**, **Behind objects** and **Delete** (Finish section) work as for characters.
 
 ---
 
@@ -557,7 +644,7 @@ Settings as in 13.2.
 
 ## 12. Making the panel
 
-**Make Panel** (top right) takes everything visible in the layout:
+**Make Panel** (Finish section at the bottom of the right sidebar) takes everything visible in the layout:
 1. Places the rendered layers on the plate (back to front), cleans their edges, adds contact shadows.
 2. Blends them in: an edge repaint, or with **Compose** a full redraw into one picture (11.2).
 3. Upscales to 2× and details every face (each with the character's own LoRA, camera angle and current outfit),
@@ -620,7 +707,7 @@ Bubble tool (**T** or 💬), click to add. Properties: **Type** (speech, thought
 **Width, height**; drag the bubble to move it and its tail tip to point it at the speaker; **To front**; Delete.
 
 ### Export
-**Export PNG** (top right or File → Export page PNG): the page at its print size and DPI including bleed. It is
+**Export PNG** (Finish section at the bottom of the right sidebar, or File → Export page PNG): the page at its print size and DPI including bleed. It is
 downloaded and also saved to `output/comic_studio/pages/`. The credit mark is included unless you turned it off in the page settings.
 
 ---

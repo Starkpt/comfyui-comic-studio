@@ -33,11 +33,56 @@
     }
   }
   new MutationObserver(foldSubs).observe($("props"), { childList: true });
-  { // floating character palette (shown with the Place tool)
+  { // character palette (shown with the Place tool): docked left sidebar, or a floating box dragged by its header
     const pal = $("charPal"), h = pal.querySelector("h3");
     if (LS.get("fold.palette") === "1") pal.classList.add("collapsed");
-    h.title = "Click to collapse / expand";
-    h.onclick = () => LS.set("fold.palette", pal.classList.toggle("collapsed") ? "1" : "0");
+    $("palDock").onclick = (e) => { e.stopPropagation(); LS.set("palette.dock", palDocked() ? "0" : "1"); palApply(); };
+    $("palClose").onclick = (e) => { e.stopPropagation(); S.palHidden = true; palApply(); };
+    h.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.target.closest("button")) return;
+      if (palDocked()) return;
+      e.preventDefault();
+      const st = $("stage").getBoundingClientRect(), r = pal.getBoundingClientRect();
+      const ox = e.clientX - r.left, oy = e.clientY - r.top, x0 = e.clientX, y0 = e.clientY;
+      let moved = false;
+      const move = (ev) => {
+        if (!moved && Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 4) return;
+        moved = true; document.body.classList.add("dragging");
+        palPos(ev.clientX - st.left - ox, ev.clientY - st.top - oy);
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+        document.body.classList.remove("dragging");
+        if (moved) LS.set("palette.pos", parseInt(pal.style.left) + "," + parseInt(pal.style.top));
+        else LS.set("fold.palette", pal.classList.toggle("collapsed") ? "1" : "0");   // a click folds it
+      };
+      window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+    });
+    window.addEventListener("resize", () => { if (!palDocked() && pal.classList.contains("show")) palPos(parseInt(pal.style.left) || 10, parseInt(pal.style.top) || 10); });
+  }
+  function palDocked() { return LS.get("palette.dock", "1") === "1"; }
+  function palPos(x, y) {                          // keep the floating box (at least its header) inside the stage
+    const pal = $("charPal"), st = $("stage");
+    pal.style.left = Math.round(Math.max(0, Math.min(st.clientWidth - pal.offsetWidth, x))) + "px";
+    pal.style.top = Math.round(Math.max(0, Math.min(st.clientHeight - 32, y))) + "px";
+  }
+  function palApply() {
+    const pal = $("charPal"), docked = palDocked();
+    const want = (S.tool === "place" || S.tool === "crowd") && S.mode !== "page" && !S.palHidden;
+    const host = docked ? $("placeSide") : $("stage");
+    if (pal.parentNode !== host) host.insertBefore(pal, host.firstChild);
+    pal.classList.toggle("docked", docked);
+    pal.classList.toggle("show", want);
+    const b = $("palDock");
+    b.innerHTML = docked ? "&#x29C9;" : "&#x2759;";
+    b.title = docked ? "Float: turn the list into a box you can drag over the canvas" : "Dock: put the list back as a sidebar on the left";
+    if (docked) { pal.style.left = pal.style.top = ""; }
+    else if (want) { const p = (LS.get("palette.pos", "10,10") + "").split(","); palPos(+p[0] || 0, +p[1] || 0); }
+    const open = want && docked;
+    if (document.body.classList.contains("place-open") !== open) {
+      document.body.classList.toggle("place-open", open);
+      window.dispatchEvent(new Event("resize"));   // the stage changed width: canvases re-fit
+    }
   }
   // Layers / Properties split (dragged with the grip, at least 200 px per open section); width: sidebar.js
   function layoutSide() {
@@ -45,7 +90,7 @@
     const both = !a.classList.contains("collapsed") && !b.classList.contains("collapsed");
     $("secGrip").style.display = both ? "" : "none";
     a.classList.toggle("fill", b.classList.contains("collapsed"));
-    const total = side.clientHeight, want = +LS.get("layersH", 0) || Math.round(total * 0.45);
+    const total = side.clientHeight - ($("secFinish") ? $("secFinish").offsetHeight : 0), want = +LS.get("layersH", 0) || Math.round(total * 0.45);
     a.style.height = both ? Math.max(200, Math.min(total - 200, want)) + "px" : "";
   }
   function grip(el, onMove) {
@@ -627,8 +672,88 @@
 
   const EYE = `<svg viewBox="0 0 24 24"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/></svg>`;
   const LOCK = `<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>`;
+  // Layer type icons (BACKLOG 41): one table keyed by kind; a new layer / asset type only adds an entry here
+  // (and a case in layerKind). Unknown kinds get "default". Page mode uses the same table through CS.layerIcon.
+  const svgI = (body) => `<svg viewBox="0 0 24 24">${body}</svg>`;
+  const LAYER_ICONS = {
+    character: ["Character", svgI('<circle cx="12" cy="7" r="3.5"/><path d="M5 21c0-4.4 3.1-7.5 7-7.5s7 3.1 7 7.5"/>')],
+    creature: ["Creature", svgI('<circle cx="12" cy="15" r="4"/><circle cx="5.5" cy="9.5" r="2"/><circle cx="9.5" cy="5.5" r="2"/><circle cx="14.5" cy="5.5" r="2"/><circle cx="18.5" cy="9.5" r="2"/>')],
+    pair: ["Pair (two characters)", svgI('<circle cx="8" cy="8" r="3"/><circle cx="16.5" cy="8" r="3"/><path d="M2.5 20c0-3.6 2.4-6 5.5-6s5.5 2.4 5.5 6M12.5 14.6c1.1-.4 2.5-.6 4-.6 3.1 0 5 2.4 5 6"/>')],
+    crowd: ["Crowd", svgI('<circle cx="6" cy="9" r="2.3"/><circle cx="12" cy="7" r="2.6"/><circle cx="18" cy="9" r="2.3"/><path d="M2 19c0-3 1.8-5 4-5M22 19c0-3-1.8-5-4-5M7.5 20c0-3.4 2-5.8 4.5-5.8s4.5 2.4 4.5 5.8"/>')],
+    person: ["Person (from a split crowd)", svgI('<circle cx="12" cy="7" r="3"/><path d="M7 21c0-4 2.2-7 5-7s5 3 5 7"/><path d="M3 21h3M18 21h3" opacity=".6"/>')],
+    plate: ["Location (plate)", svgI('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 16l5-5 4 4 3-3 6 6"/><circle cx="16" cy="8.5" r="1.6"/>')],
+    panel: ["Finished panel", svgI('<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M3 12h9M12 3v18M12 15h9"/>')],
+    panel_bw: ["Finished panel, black & white", svgI('<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M3 3l18 18" /><circle cx="8" cy="15" r="1" fill="currentColor"/><circle cx="11" cy="18" r="1" fill="currentColor"/><circle cx="7" cy="19" r=".8" fill="currentColor"/>')],
+    panel_fx: ["Finished panel with effect lines", svgI('<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M12 12L5 5M12 12l7-7M12 12l-7 7M12 12l7 7M12 12V4M12 12h8"/>')],
+    group: ["Group", svgI('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>')],
+    item: ["Item", svgI('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>')],
+    pose: ["Pose", svgI('<circle cx="12" cy="4.5" r="2"/><path d="M12 7v7M12 9l-5 3M12 9l5-4M12 14l-4 7M12 14l4 6"/>')],
+    frame: ["Frame", svgI('<rect x="3" y="3" width="18" height="18" rx="1.5"/><rect x="6.5" y="6.5" width="11" height="11"/>')],
+    bubble: ["Speech bubble", svgI('<path d="M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/>')],
+    default: ["Layer", svgI('<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>')],
+  };
+  function layerKind(l) {
+    if (l.type === "character") return l.creature ? "creature" : "character";
+    if (l.type === "crowd") return l.single ? "person" : "crowd";
+    if (l.type === "panel") return l.fxOf ? "panel_fx" : l.bwOf ? "panel_bw" : "panel";
+    return l.type || "default";
+  }
+  function layerIcon(kind) {                   // kind = layer object or kind string
+    const k = typeof kind === "string" ? kind : layerKind(kind), [lb, svg] = LAYER_ICONS[k] || LAYER_ICONS.default;
+    return `<span class="ltype ltype-${LAYER_ICONS[k] ? k : "default"}" title="${lb}">${svg}</span>`;
+  }
+  const FLIP = `<svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M9 7 3 17h6z"/><path d="M15 7l6 10h-6z"/></svg>`;
   const UNLOCK = `<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.7-1.5"/></svg>`;
+  // ---------- Finish (bottom of the right sidebar): what Make Panel will use + the finishing actions ----------
+  const finPanel = () => { const sel = S.layers.find((x) => x.id === S.sel && x.type === "panel");
+    return sel || S.layers.filter((x) => x.type === "panel" && x.visible).pop() || S.layers.filter((x) => x.type === "panel").pop(); };
+  function renderFinish() {
+    const info = $("finInfo"); if (!info || !S.project) return;
+    const h0 = $("secFinish").offsetHeight;
+    if (S.mode === "page") {
+      const p = (S.project.pages || []).find((x) => x.id === S.pageId);
+      const fr = p ? p.frames || [] : [], filled = fr.filter((f) => f.panelId).length;
+      info.innerHTML = p ? `<b>${esc(p.name)}</b> · ${fr.length} frame${fr.length === 1 ? "" : "s"}, ${filled} with a panel · ${(p.bubbles || []).length} bubble${(p.bubbles || []).length === 1 ? "" : "s"}` : "";
+    } else {
+      const figs = S.layers.filter((l) => isFigure(l) && shown(l)), todo = figs.filter(needsRender).length;
+      const P = curPanel() || {}, c = P.compose || {}, fp = finPanel();
+      const opts = [c.on ? "Compose" : "paste + blend", P.hands !== false ? "fix hands" : null, P.bw && P.bw.on ? "B&W" : null].filter(Boolean);
+      info.innerHTML = figs.length ? `${figs.length - todo} of ${figs.length} figure${figs.length === 1 ? "" : "s"} rendered${todo ? ` · <b>${todo} to render</b>` : ""} · ${opts.join(", ")}`
+        : `No characters placed yet (Place tool, P).`;
+      const el = $("finPrompt"), focused = el.contains(document.activeElement);
+      if (!focused) el.innerHTML = `<label class="chk"><input type="checkbox" id="finCmp" ${c.on ? "checked" : ""}> Compose with Qwen (what happens in the scene)</label>
+        ${c.on ? `<textarea id="finTxt" rows="2" placeholder="e.g. Iris and Dorian talk, Ichigo waves at them (optional)">${esc(c.text || "")}</textarea>` : ""}`;
+      const cmSet = (f) => { const Pn = curPanel(); if (!Pn) return; Pn.compose = Pn.compose || {}; f(Pn.compose); save(); };
+      if (!focused) {
+        $("finCmp").onchange = (e) => { cmSet((c2) => (c2.on = e.target.checked)); renderFinish(); if (S.layers.find((x) => x.id === S.sel && x.type === "plate")) renderProps(); };
+        if ($("finTxt")) $("finTxt").onchange = (e) => { cmSet((c2) => (c2.text = e.target.value)); if (S.layers.find((x) => x.id === S.sel && x.type === "plate")) renderProps(); };
+      }
+      const sl = S.layers.find((x) => x.id === S.sel), fl = $("finLayer");
+      if (sl && sl.type !== "plate" && sl.type !== "group") {
+        const fig = isFigure(sl), what = sl.type === "pair" ? "Unpair" : "Delete";
+        fl.innerHTML = `<span class="fin-name" title="${esc(sl.name)}">${esc(sl.name)}</span>
+          ${fig ? `<button id="finRender" ${sl.job ? "disabled" : ""} title="Render the selected layer (new image, same settings)">${sl.job ? "Rendering..." : sl.img ? "Re-render" : "Render"}</button>` : ""}
+          <button class="danger" id="finDel" title="${what} the selected layer">${what}</button>`;
+        fl.hidden = false;
+        if ($("finRender")) $("finRender").onclick = () => renderLayer(sl);
+        $("finDel").onclick = () => deleteSel();
+      } else { fl.hidden = true; fl.innerHTML = ""; }
+      $("renderAll").disabled = !todo;
+      $("panelExport").disabled = !fp;
+      $("panelExport").title = fp ? `Download "${fp.name}" as PNG` : "Make Panel first";
+    }
+    if ($("secFinish").offsetHeight !== h0) layoutSide();
+  }
+  function exportPanel() {
+    const fp = finPanel(); if (!fp || !fp.imgUrl) return;
+    const a = document.createElement("a");
+    a.href = fp.imgUrl; a.download = `${S.project.id}_${(curPanel() || {}).name || "panel"}_${fp.name}`.replace(/[^\w.-]+/g, "_") + ".png";
+    document.body.appendChild(a); a.click(); a.remove();
+    status(`Downloaded "${fp.name}".`);
+  }
+
   function renderLayers() {
+    renderFinish();
     if (S.mode === "page" && window.CSPages) return window.CSPages.renderLayers();
     const list = orderedLayers().slice().reverse();   // top of the list = front
     const rows = [], done = new Set();             // a group's header + members sit where its frontmost member is
@@ -643,23 +768,27 @@
     }
     const groupRow = (g) => `
       <div class="layer group ${S.sel === g.id ? "sel" : ""}" data-id="${g.id}">
+        ${layerIcon("group")}
         <span class="fold" data-act="fold" title="${g.open ? "Fold" : "Unfold"}">${g.open ? "&#x25BE;" : "&#x25B8;"}</span>
+        <span class="name" title="${esc(g.name)}"><b>${esc(g.name)}</b> <i class="gcount">${membersOf(g).length}</i></span>
         <span class="eye ${g.visible ? "" : "off"}" data-act="eye" title="Show / hide the whole group">${EYE}</span>
         <span class="lock ${g.locked ? "on" : ""}" data-act="lock" title="Lock / unlock the whole group">${g.locked ? LOCK : UNLOCK}</span>
-        <span class="name" title="${esc(g.name)}"><b>${esc(g.name)}</b> <i class="gcount">${membersOf(g).length}</i></span>
       </div>`;
     $("layers").innerHTML = rows.map((l) => l.type === "group" ? groupRow(l) : `
       <div class="layer ${S.sel === l.id ? "sel" : ""} ${groupOf(l) ? "member" : ""}" data-id="${l.id}">
-        <span class="eye ${l.visible ? "" : "off"}" data-act="eye" title="Show / hide">${EYE}</span>
-        <span class="lock ${l.locked ? "on" : ""}" ${l.type === "plate" ? 'title="The plate is always locked"' : 'data-act="lock" title="Lock / unlock (a locked layer cannot be dragged)"'}>${l.locked ? LOCK : UNLOCK}</span>
+        ${layerIcon(l)}
         <span class="thumb" style="background:${thumbOf(l)}"></span>
         <span class="name" title="${esc(l.name)}">${esc(l.name)}</span>
+        ${l.type === "character" ? `<span class="flip ${l.flip ? "on" : ""}" data-act="flip" title="Flip left / right${l.flip ? " (flipped)" : ""}">${FLIP}</span>` : ""}
         ${isFigure(l) ? `<button class="lr ${needsRender(l) ? "todo" : ""}" data-act="render" ${l.job ? "disabled" : ""}
           title="${l.job ? "Rendering..." : needsRender(l) ? "New or changed: render it" : "Render again (new image, same settings)"}">${l.job ? "..." : "Render"}</button>` : ""}
+        <span class="eye ${l.visible ? "" : "off"}" data-act="eye" title="Show / hide">${EYE}</span>
+        <span class="lock ${l.locked ? "on" : ""}" ${l.type === "plate" ? 'title="The plate is always locked"' : 'data-act="lock" title="Lock / unlock (a locked layer cannot be dragged)"'}>${l.locked ? LOCK : UNLOCK}</span>
       </div>`).join("") + `<p class="note">${S.autoDepth ? "Auto depth: nearer characters are drawn in front." : ""}</p>`;
     $("layers").querySelectorAll(".layer").forEach((el) => el.onclick = (e) => {
       const l = S.layers.find((x) => x.id === +el.dataset.id), act = (e.target.closest("[data-act]") || {}).dataset;
       if (act && act.act === "render") { renderLayer(l); return; }
+      if (act && act.act === "flip") { l.flip = !l.flip; save(); renderLayers(); draw(); return; }
       if (act && act.act === "fold") { l.open = !l.open; save(); renderLayers(); return; }
       if (act && act.act === "eye") { l.visible = !l.visible; save(); }
       else if (act && act.act === "lock") { l.locked = !l.locked; save(); }
@@ -682,7 +811,7 @@
   function editUi(l) {
     const refs = S.editRefs || [];
     return `<h3 style="margin-top:12px">Edit by instruction (Qwen)</h3>
-      ${l.img ? `<textarea id="eTxt" rows="3" style="width:100%" placeholder="e.g. Make her smile and cross her arms / Change the outfit to a red leather jacket">${esc(l.editDraft || "")}</textarea>
+      ${l.img ? `<textarea id="eTxt" rows="3" style="width:100%; resize:vertical" placeholder="e.g. Make her smile and cross her arms / Change the outfit to a red leather jacket">${esc(l.editDraft || "")}</textarea>
       ${EDIT_CHIPS.map(([g, xs]) => `<div class="note" style="margin:4px 0 2px">${g}</div><div class="btns" style="flex-wrap:wrap">${xs.map((x) =>
         `<button class="eChip" data-t="${esc(x)}">${esc(x.trim())}${x.endsWith(" ") ? "..." : ""}</button>`).join("")}</div>`).join("")}
       <div class="row" style="margin-top:6px"><span>Image 2</span><select id="eRef"><option value="">none</option>${refs.map((r) =>
@@ -1058,18 +1187,19 @@
   function renderCreatureProps(l) {
     const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
     $("props").innerHTML = `<div class="kv">Creature <b>${esc(l.name)}</b> <span class="note">(Library &gt; Creatures)</span></div>
-      <div class="row"><span>Size</span><span><input type="number" id="pH" step="0.05" min="0.05" max="50" value="${l.height_m}"> m tall</span></div>
-      <div class="row"><span>Extra tags</span><input id="pTags" value="${esc(l.tags || "")}" placeholder="e.g. growling, looking at viewer"></div>
-      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}"> <button id="pDice" title="New seed">&#x2684;</button></span></div>
-      <div class="btns"><button id="pFlip">Flip</button></div>
-      ${angleKv(l)}
-      <div class="kv" id="pJob">${jobText(l)}</div>
-      <div class="btns"><button class="primary" id="pRender">Render</button><button class="danger" id="pDel">Delete</button></div>
-      <p class="note">Size comes from the creature's real size (Library), against the scene scale; drag it along the floor.</p>
-      <h3 style="margin-top:12px">Pose</h3>
-      <div class="btns" style="flex-wrap:wrap">${[["", "as in the Library"], ...CREATURE_POSES].map(([id, lb]) =>
-        `<button class="crPose ${(l.cpose || "") === id ? "primary" : ""}" data-p="${id}">${lb}</button>`).join("")}</div>
+      <div class="row"><span>Size</span><span><input class="num" inputmode="decimal" id="pH" step="0.05" min="0.05" max="50" value="${l.height_m}"> m tall</span></div>
+      <hr class="psep">
+      <div class="row"><span>Seed</span><span><input class="num" inputmode="decimal" id="pSeed" value="${l.seed}"> <button id="pDice" title="New seed">&#x2684;</button></span></div>
+      <hr class="psep">
+      <div class="row"><span>Pose</span><span class="btns" style="flex-wrap:wrap;margin:0">${[["", "as in the Library"], ...CREATURE_POSES].map(([id, lb]) =>
+        `<button class="crPose ${(l.cpose || "") === id ? "primary" : ""}" data-p="${id}">${lb}</button>`).join("")}</span></div>
       <p class="note">Re-render after changing it. For anything else ("leaping", "rearing up") use Edit by instruction below.</p>
+      <hr class="psep">
+      ${angleKv(l)}
+      <p class="note">Size comes from the creature's real size (Library), against the scene scale; drag it along the floor.</p>
+      <hr class="psep">
+      <div class="row stack"><span>Extra tags</span><textarea id="pTags" class="tags" placeholder="e.g. growling, looking at viewer">${esc(l.tags || "")}</textarea></div>
+      <div class="kv" id="pJob">${jobText(l)}</div>
       <h3 style="margin-top:12px">Rider</h3>
       ${(() => { const riders = S.layers.filter((x) => x.type === "character" && !x.creature && x.img && x.imgUrl);
         return l.img ? (riders.length ? `<div class="row"><span>Who</span><select id="crRider">${riders.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select></div>
@@ -1097,14 +1227,12 @@
         } });
     };
     $("pH").onchange = upd((t) => (l.height_m = Math.max(0.05, +t.value || l.height_m)));
-    $("pTags").onchange = upd((t) => (l.tags = t.value));
+    $("pTags").onchange = upd((t) => (l.tags = t.value.replace(/\s*\n+\s*/g, ", ").trim()));
     $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
     $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
-    $("pFlip").onclick = upd(() => (l.flip = !l.flip));
-    $("pRender").onclick = () => renderLayer(l);
-    $("pDel").onclick = () => deleteSel();
   }
   function renderProps() {
+    renderFinish();
     renderPropsInner();
     if (S.mode === "page") return;
     const l = S.layers.find((x) => x.id === S.sel);
@@ -1114,7 +1242,8 @@
     const row = document.createElement("div"); row.className = "row";
     row.innerHTML = `<span>Group</span><select id="pGroup"><option value="">none</option>${gs.map((g) =>
       `<option value="${g.id}" ${l.group === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}<option value="new">+ New group...</option></select>`;
-    $("props").prepend(row);
+    const sep = document.createElement("hr"); sep.className = "psep";
+    $("props").prepend(row, sep);
     $("pGroup").onchange = (e) => {
       if (e.target.value === "new") {
         const name = prompt("Name of the new group:", `Group ${gs.length + 1}`);
@@ -1164,8 +1293,7 @@
           `${esc(x.name)} <b style="color:${x.changed ? "#ff8a6a" : "#8fd18f"}">${x.changed ? "changed" : "ok"}</b> (${x.delta})`).join(", ")}</div>` : ""}
         <div class="kv">Panel <b>${l.w || "?"} x ${l.h || "?"} px</b>${l.parent ? " (fix)" : ""}<br>
         Hide it (eye) to see and edit the layout below.</div>
-        <div class="btns"><a href="${l.imgUrl}" target="_blank"><button>Open full size</button></a>
-        <button class="danger" id="pDel">Delete</button></div>
+        <div class="btns"><a href="${l.imgUrl}" target="_blank"><button>Open full size</button></a></div>
         <h3 style="margin-top:12px">Fix an area (inpaint)</h3>
         <p class="note">Brush tool (B) paints the area to redo; hold Alt or press E to erase. [ and ] change the size.</p>
         <div class="row"><span>Brush</span><input type="range" id="fBrush" min="4" max="200" value="${S.brush}"></div>
@@ -1186,7 +1314,6 @@
         <p class="note">A few seconds, no AI: ink lines, solid blacks and screentone from this panel. Makes a new panel
           layer; the color one stays (eye icon). Tune the sliders and run again.</p>
         ${fxUi(l)}`;
-      $("pDel").onclick = () => deleteSel();
       $("fBrush").oninput = (e) => { S.brush = +e.target.value; draw(); };
       $("fPrompt").onchange = (e) => (fx.prompt = e.target.value);
       $("fChar").onchange = (e) => (fx.character = e.target.value);
@@ -1235,15 +1362,15 @@
         <div class="kv">${S.scale.horizon_y != null ? `y <b>${Math.round(S.scale.horizon_y)} px</b> (${S.scale.horizon_edited ? "set by hand" : "from the scale spots"})` : "none"}</div>
         <div class="btns"><button id="hzEdit" class="${he ? "primary" : ""}">${he ? "Done" : "Drag horizon"}</button>
           ${S.scale.horizon_edited ? `<button id="hzReset">Reset to auto</button>` : ""}</div>
-        <div class="row"><span>Horizon y</span><span><input type="number" id="hzY" step="10" value="${S.scale.horizon_y != null ? Math.round(S.scale.horizon_y) : ""}"> px</span></div>
+        <div class="row"><span>Horizon y</span><span><input class="num" inputmode="decimal" id="hzY" step="10" value="${S.scale.horizon_y != null ? Math.round(S.scale.horizon_y) : ""}"> px</span></div>
         <p class="note">${he ? (S.scale.camera ? "Drag the yellow line: it sets how much the camera tilts." : "Drag the yellow line. People near the bottom keep their size; everyone resizes with depth as you move it.") :
           "Eye level of the camera. Shots from above can have it above the picture (negative y), shots from below under it: type the value."}</p>
         <h3 style="margin-top:12px">Camera height</h3>
         <div class="row"><span>Camera</span><select id="camPre"><option value="">Auto${S.scale.camera_auto_m ? ` (~${S.scale.camera_auto_m} m, eye level)` : ""}</option>
           ${CAMS.map(([v, lb]) => `<option value="${v}" ${S.scale.camera && +v === S.scale.camera.height_m ? "selected" : ""}>${lb}</option>`).join("")}
           ${S.scale.camera && !CAMS.some(([v]) => +v === S.scale.camera.height_m) ? `<option value="${S.scale.camera.height_m}" selected>Custom (${S.scale.camera.height_m} m)</option>` : ""}</select></div>
-        ${S.scale.camera ? `<div class="row"><span>Height</span><span><input type="number" id="camH" step="0.1" min="0.05" value="${S.scale.camera.height_m}"> m</span></div>
-        <div class="row"><span>Lens</span><span><input type="number" id="camF" step="5" min="10" max="120" value="${S.scale.camera.fov_deg}"> &deg; (tall side)</span></div>
+        ${S.scale.camera ? `<div class="row"><span>Height</span><span><input class="num" inputmode="decimal" id="camH" step="0.1" min="0.05" value="${S.scale.camera.height_m}"> m</span></div>
+        <div class="row"><span>Lens</span><span><input class="num" inputmode="decimal" id="camF" step="5" min="10" max="120" value="${S.scale.camera.fov_deg}"> &deg; (tall side)</span></div>
         <div class="kv">Tilt <b>${(() => { const H = S.scale.height, f = H / 2 / Math.tan(S.scale.camera.fov_deg * Math.PI / 360); const t = Math.atan((H / 2 - S.scale.horizon_y) / f) * 180 / Math.PI; return Math.abs(t) < 1 ? "level" : `${Math.abs(t).toFixed(0)}&deg; ${t > 0 ? "down" : "up"}`; })()}</b> (from the horizon)</div>` : ""}
         <p class="note">${S.scale.camera ? "Characters get their size from the camera height and the horizon: a high camera makes everyone smaller toward the bottom; a low one makes them tower. Wider lens = stronger effect of the tilt." :
           "Auto assumes the camera is at eye level. For shots from above or below, pick a height that matches the picture."}</p>
@@ -1355,11 +1482,17 @@
     const outfits = c.outfits.map((o) => `<option ${o === l.outfit ? "selected" : ""}>${o}</option>`).join("");
     $("props").innerHTML = `
       <div class="row"><span>Character</span><b>${c.name || l.charId}</b></div>
-      <div class="row"><span>Height</span><input type="number" step="0.01" id="pH" value="${l.height_m}"> </div>
+      <div class="row"><span>Height</span><input class="num" inputmode="decimal" step="0.01" id="pH" value="${l.height_m}"> </div>
+      <hr class="psep">
+      <div class="row"><span>Seed</span><span><input class="num" inputmode="decimal" id="pSeed" value="${l.seed}">
+        <button id="pDice" title="New seed">&#x1F3B2;</button></span></div>
+      ${versionUi(l, (h) => h.spec.edit ? "edit: " + esc(h.spec.edit.slice(0, 40)) : `seed ${h.spec.seed}, ${h.spec.pose}`)}
+      <hr class="psep">
       <div class="row"><span>Outfit</span><select id="pOut">${outfits}</select></div>
       <div class="row"><span>Items</span><select id="pItems"><option value="(inventory)" ${l.items == null || l.items === "(inventory)" ? "selected" : ""}>
         their usual items</option><option value="" ${l.items === "" ? "selected" : ""}>none</option></select></div>
-      <div class="row"><span>Colors</span><input id="pCol" value="${(l.colors || "").replace(/"/g, "&quot;")}" placeholder="top=forest green, skirt=beige"></div>
+      ${""/* Colors field removed 2026-12-06 (a better color control is planned: BACKLOG 39); saved l.colors still render */}
+      <hr class="psep">
       <div class="row"><span>Pose</span><span><select id="pPose">${poses}</select> <button id="pPoseGal" title="All poses as pictures: groups, favourites, search">Gallery...</button> <button id="pPoseImg" title="Take the pose from any picture (photo, manga page, screenshot)">From picture...</button></span></div>
       <div class="row"><span>Face toward</span><select id="pFace">${["none", "left", "right"].map((v) =>
         `<option ${v === l.face ? "selected" : ""}>${v}</option>`).join("")}</select></div>
@@ -1370,29 +1503,30 @@
         ${!l.creature && seatSpots().length ? `<div class="row"><span>Seat</span><select id="pSeat"><option value="">standing (no seat)</option>${seatSpots().filter((sp) => !sp.obj.hidden).map((sp) =>
           `<option value="${sp.obj.id}:${sp.k}" ${l.seat === `${sp.obj.id}:${sp.k}` ? "selected" : ""}>${esc(sp.obj.label)} ${sp.obj.n}${sp.k ? ` (place ${sp.k + 1})` : ""}</option>`).join("")}</select></div>` : ""}
         ${(() => { const b = blockedBy(l.x, l.y, l); return b ? `<div class="row" style="color:#ffb454"><span>Feet</span><span>inside the ${esc(b.obj ? b.obj.label : b.label)} <button id="pFree" title="Move the character to the nearest free floor">Move to free floor</button></span></div>` : ""; })()}` : ""}
-      <div class="row"><span>Feet x, y</span><span><input type="number" id="pX" value="${Math.round(l.x)}">
-        <input type="number" id="pY" value="${Math.round(l.y)}"></span></div>
+      <hr class="psep">
+      <div class="row"><span>Feet x, y</span><span><input class="num" inputmode="decimal" id="pX" value="${Math.round(l.x)}">
+        <input class="num" inputmode="decimal" id="pY" value="${Math.round(l.y)}"></span></div>
       <div class="row"><span>Auto scale</span><label class="chk"><input type="checkbox" id="pAuto" ${l.autoScale ? "checked" : ""}>
         from height + depth</label></div>
       ${angleKv(l)}
       ${l.autoScale ? `<div class="kv">On canvas: <b>${Math.round(b.h)} px</b> tall (1 m = ${Math.round(b.h / l.height_m)} px at this depth).
         Drag the square on top of the head to size by eye.</div>`
-      : `<div class="row"><span>Size by hand</span><span><input type="number" id="pPx" min="8" value="${Math.round(l.h)}"> px</span></div>
+      : `<div class="row"><span>Size by hand</span><span><input class="num" inputmode="decimal" id="pPx" min="8" value="${Math.round(l.h)}"> px</span></div>
         <div class="btns"><button id="pFitCam" title="Work out the camera height from this character's size, then size everyone from it">Fit camera to this size</button></div>
         <p class="note">Sized by hand. <b>Fit camera</b> makes this the scale for the whole view (all auto-scaled characters and crowds follow).</p>`}
-      ${versionUi(l, (h) => h.spec.edit ? "edit: " + esc(h.spec.edit.slice(0, 40)) : `seed ${h.spec.seed}, ${h.spec.pose}`)}
-      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
-        <button id="pDice" title="New seed">&#x1F3B2;</button></span></div>
-      <div class="row"><span>Extra tags</span><input id="pTags" value="${(l.tags || "").replace(/"/g, "&quot;")}" placeholder="e.g. smile, holding phone"></div>
-      <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render"}</button>
-        <button id="pFlip">Flip</button><button class="danger" id="pDel">Delete</button></div>
+      <hr class="psep">
+      <div class="row stack"><span>Extra tags</span><textarea id="pTags" class="tags" placeholder="e.g. smile, holding phone">${esc(l.tags || "")}</textarea></div>
       <div class="kv" id="pJob">${jobText(l)}</div>
       ${pairUi(l)}
       ${editUi(l)}`;
     const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
     wirePairUi(l); wireEditUi(l);
     $("pH").onchange = upd((t) => (l.height_m = Math.max(0.3, +t.value || l.height_m)));
-    $("pOut").onchange = upd((t) => (l.outfit = t.value));
+    $("pOut").onchange = upd((t) => {                 // colors of slots the new outfit doesn't have would fail the render
+      l.outfit = t.value; const sl = (c.slots || {})[l.outfit] || {};
+      if ((l.colors || "").split(",").some((x) => x.includes("=") && !(x.split("=")[0].trim() in sl))) l.colors = "";
+      setTimeout(renderProps, 0);
+    });
     $("pPose").onchange = upd((t) => (l.pose = t.value));
     $("pPoseImg").onclick = () => poseFromPicture(l);
     $("pPoseGal").onclick = () => poseGallery(l);
@@ -1417,20 +1551,16 @@
     $("pAuto").onchange = upd((t) => { if (!t.checked) l.h = charBox(l).h; l.autoScale = t.checked; });
     if ($("pPx")) $("pPx").onchange = upd((t) => (l.h = Math.max(8, +t.value || l.h)));
     if ($("pFitCam")) $("pFitCam").onclick = () => fitCamera(l);
-    $("pFlip").onclick = upd(() => (l.flip = !l.flip));
     $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
     $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
-    $("pTags").onchange = upd((t) => (l.tags = t.value));
-    $("pCol").onchange = upd((t) => (l.colors = t.value));
+    $("pTags").onchange = upd((t) => (l.tags = t.value.replace(/\s*\n+\s*/g, ", ").trim()));
     $("pItems").onchange = upd((t) => (l.items = t.value));
-    $("pRender").onclick = () => renderLayer(l);
     wireVersionUi(l, async (h) => {
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; Object.assign(l, { outfit: h.spec.outfit, colors: h.spec.colors, pose: h.spec.pose,
         face: h.spec.face, seed: h.spec.seed, tags: h.spec.tags });
       renderProps(); renderLayers(); draw(); save();
     });
-    $("pDel").onclick = () => deleteSel();
   }
 
   function renderScene() {
@@ -1440,7 +1570,7 @@
       `${Math.round(bodyPx(s.height * 0.9))} px tall near the bottom and shrinks toward the horizon.`;
     $("scene").innerHTML = `
       <label title="Plate size (set by the location's picture)">Canvas <b>${s.width} x ${s.height} px</b></label><span class="sep"></span>
-      <label title="How big the final panel prints at this resolution (Make Panel output: 2x the canvas, ${s.width * 2} x ${s.height * 2} px)">Print size @ <input type="number" id="sDpi" value="${S.dpi}"> DPI =
+      <label title="How big the final panel prints at this resolution (Make Panel output: 2x the canvas, ${s.width * 2} x ${s.height * 2} px)">Print size @ <input class="num" inputmode="decimal" id="sDpi" value="${S.dpi}"> DPI =
         <b>${mm(s.width * 2)} x ${mm(s.height * 2)} mm</b></label><span class="sep"></span>
       <label title="${tip} Character heights are compared to this person.">Scale <b>${s.reference_height_m.toFixed(2)} m person</b></label><span class="sep"></span>
       <label title="Eye level of the camera, in plate pixels from the top">Horizon <b>${s.horizon_y !== null ? "y " + Math.round(s.horizon_y) : "n/a"}</b></label><span class="sep"></span>
@@ -2065,13 +2195,12 @@
         ${l.b.outfit}${l.b.colors ? " (" + l.b.colors + ")" : ""}</span></div>
       ${objOn() ? `<div class="row"><span>Behind objects</span><label class="chk"><input type="checkbox" id="pOcc" ${l.occlude === false ? "" : "checked"}>
         hidden by nearer objects</label></div>` : ""}
-      <div class="row"><span>Feet x, y</span><span><input type="number" id="pX" value="${Math.round(l.x)}">
-        <input type="number" id="pY" value="${Math.round(l.y)}"></span></div>
+      <div class="row"><span>Feet x, y</span><span><input class="num" inputmode="decimal" id="pX" value="${Math.round(l.x)}">
+        <input class="num" inputmode="decimal" id="pY" value="${Math.round(l.y)}"></span></div>
       ${versionUi(l, (h) => `seed ${h.spec.seed}, ${h.spec.pair}`)}
-      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
+      <div class="row"><span>Seed</span><span><input class="num" inputmode="decimal" id="pSeed" value="${l.seed}">
         <button id="pDice" title="New seed">&#x1F3B2;</button></span></div>
-      <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render pair"}</button>
-        <button id="prSwap">Swap sides</button><button id="prUn">Unpair</button></div>
+      <div class="btns"><button id="prSwap">Swap sides</button><button id="prUn">Unpair</button></div>
       <div class="kv" id="pJob">${jobText(l)}</div>
       <p class="note">Outfits come from the two characters at pairing time: unpair, change, and pair again to update them.
         A pair takes ~3 min to render.</p>`;
@@ -2093,7 +2222,6 @@
     $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
     $("prSwap").onclick = upd(() => { [l.a, l.b] = [l.b, l.a]; l.name = `${l.a.name} + ${l.b.name}`; l.charId = l.a.charId; });
     $("prUn").onclick = () => unpair(l);
-    $("pRender").onclick = () => renderLayer(l);
     wireVersionUi(l, async (h) => {
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; Object.assign(l, { pair: h.spec.pair, a: h.spec.a, b: h.spec.b, seed: h.spec.seed });
@@ -2219,15 +2347,13 @@
       <div class="row"><span>Pose</span><select id="cpPose">${poses.map((p) => `<option ${p === l.pose ? "selected" : ""}>${p}</option>`).join("")}</select></div>
       <div class="row"><span>Look</span><textarea id="cpLook" rows="3" style="width:100%">${esc(lookText(l.look))}</textarea></div>
       ${versionUi(l, (h) => h.spec.edit ? "edit: " + esc(h.spec.edit.slice(0, 40)) : `seed ${h.spec.seed}, ${h.spec.pose || ""}`)}
-      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
+      <div class="row"><span>Seed</span><span><input class="num" inputmode="decimal" id="pSeed" value="${l.seed}">
         <button id="pDice" title="A new look with the same description">&#x1F3B2;</button></span></div>
       ${objOn() ? `<div class="row"><span>Behind objects</span><label class="chk"><input type="checkbox" id="cpOcc" ${l.occlude === false ? "" : "checked"}>
         hidden by nearer objects</label></div>` : ""}
-      <div class="btns"><button class="primary" id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : "Re-render this person"}</button>
-        <button class="danger" id="pDel">Delete</button></div>
       <div class="kv" id="pJob">${jobText(l)}</div>
       <p class="note">One person of a split crowd (no LoRA). Drag to move them; the size follows the floor depth. Re-render
-        draws only this person again where they stand (pose, look, seed; ~1 min).</p>
+        (Finish section) draws only this person again where they stand (pose, look, seed; ~1 min).</p>
       ${editUi(l)}`;
     const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
     $("cpName").onchange = upd((t) => (l.name = t.value.trim() || l.name));
@@ -2236,8 +2362,6 @@
     $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
     $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
     if ($("cpOcc")) $("cpOcc").onchange = upd((t) => (l.occlude = t.checked));
-    $("pRender").onclick = () => renderLayer(l);
-    $("pDel").onclick = () => deleteSel();
     wireVersionUi(l, async (h) => {
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; if (h.figures) { l.figures = h.figures; const f = l.figures[0]; l.baked = { x: f.x, y: f.y, bp: f.body_px }; l.region = personRect(l); }
@@ -2251,17 +2375,15 @@
     const O = S.crowdOpts;
     $("props").innerHTML = `
       <div class="row"><span>Crowd</span><b>${Math.round(l.region[2] - l.region[0])} x ${Math.round(l.region[3] - l.region[1])} px floor area</b></div>
-      <div class="row"><span>People</span><input type="number" id="cCount" min="1" max="16" value="${l.count}"></div>
+      <div class="row"><span>People</span><input class="num" inputmode="decimal" id="cCount" min="1" max="16" value="${l.count}"></div>
       <div class="row"><span>Style</span><select id="cStyle">${O.styles.map((t) =>
         `<option value="${t.id}" ${t.id === l.style ? "selected" : ""}>${t.name}</option>`).join("")}</select></div>
       <div class="row"><span>Facing</span><select id="cFace">${O.facing.map((v) => `<option ${v === l.facing ? "selected" : ""}>${v}</option>`).join("")}</select></div>
-      <div class="row"><span>Looks</span><input type="number" id="cGroups" min="1" max="8" value="${l.groups}" title="How many different looks (gender, hair, outfit) are mixed"></div>
+      <div class="row"><span>Looks</span><input class="num" inputmode="decimal" id="cGroups" min="1" max="8" value="${l.groups}" title="How many different looks (gender, hair, outfit) are mixed"></div>
       ${versionUi(l, (h) => `seed ${h.spec.seed}, ${h.spec.count} people`)}
-      <div class="row"><span>Seed</span><span><input type="number" id="pSeed" value="${l.seed}">
+      <div class="row"><span>Seed</span><span><input class="num" inputmode="decimal" id="pSeed" value="${l.seed}">
         <button id="pDice" title="New layout and looks">&#x1F3B2;</button></span></div>
-      <div class="btns"><button id="pRender" ${l.job ? "disabled" : ""}>${l.job ? "Rendering..." : l.img ? "Re-render" : "Render crowd"}</button>
-        ${l.img && !stale(l) && (l.figures || []).length > 1 ? `<button id="cSplit" title="One layer per person, in a group: select, move, re-render or edit each person">Split into people</button>` : ""}
-        <button class="danger" id="pDel">Delete</button></div>
+      ${l.img && !stale(l) && (l.figures || []).length > 1 ? `<div class="btns"><button id="cSplit" title="One layer per person, in a group: select, move, re-render or edit each person">Split into people</button></div>` : ""}
       <div class="kv" id="pJob">${jobText(l)}</div>
       ${l.note ? `<div class="kv" style="color:#e0a040">${l.note}</div>` : ""}
       <p class="note">Generic background people, no LoRAs; sizes follow the floor scale. Drag the area to move it
@@ -2273,9 +2395,7 @@
     $("cGroups").onchange = upd((t) => (l.groups = Math.max(1, Math.min(8, +t.value || 4))));
     $("pSeed").onchange = upd((t) => (l.seed = +t.value || 1));
     $("pDice").onclick = upd(() => (l.seed = Math.floor(Math.random() * 1e9)));
-    $("pRender").onclick = () => renderLayer(l);
     if ($("cSplit")) $("cSplit").onclick = () => splitCrowd(l);
-    $("pDel").onclick = () => deleteSel();
     wireVersionUi(l, async (h) => {
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; l.figures = h.figures;
@@ -2306,9 +2426,9 @@
     numberVersions(H);
     const cur = H.find((h) => h.imgUrl === l.imgUrl), others = H.filter((h) => h !== cur && !h.pin).length;
     return `<div class="row"><span>Version</span><select id="pVer">${H.map((h, i) => `<option value="${i}" ${h === cur ? "selected" : ""}>${h.pin ? "&#x2605; " : ""}v${h.n}: ${desc(h)}</option>`).join("")}</select></div>
-      ${cur ? `<div class="btns"><button id="pVerPin" title="A pinned version is never dropped (a layer keeps its last ${MAX_VERSIONS} renders) and stays when you delete the others">${cur.pin ? "Unpin" : "Pin"}</button>
-        <button id="pVerDel" class="danger" ${cur.pin ? 'disabled title="Unpin it first"' : 'title="Remove this version from the list and show the one before it"'}>Delete this version</button>
-        <button id="pVerOthers" class="danger" ${others ? "" : "disabled"} title="Remove every other version except pinned ones">Delete the others</button></div>` : ""}`;
+      ${cur ? `<div class="row"><span></span><span><button id="pVerPin" title="A pinned version is never dropped (a layer keeps its last ${MAX_VERSIONS} renders) and stays when you delete the others">${cur.pin ? "Unpin" : "Pin"}</button>
+        <button id="pVerOthers" class="danger" ${others ? "" : "disabled"} title="Remove every other version except pinned ones">Delete the others</button>
+        <button id="pVerDel" class="danger" ${cur.pin ? 'disabled title="Unpin it first"' : 'title="Remove this version from the list and show the one before it"'}>Delete this version</button></span></div>` : ""}`;
   }
   function wireVersionUi(l, apply) {             // apply(h): show version h (type-specific: settings, image, redraw)
     const H = l.history || [], cur = () => H.find((h) => h.imgUrl === l.imgUrl);
@@ -2339,7 +2459,6 @@
     : { outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face, seed: l.seed, tags: l.tags || "",
         items: l.items == null ? "(inventory)" : l.items, ...(angleOf(l) ? { angle: angleOf(l) } : {}), ...(l.cpose ? { cpose: l.cpose } : {}) };
   const stale = (l) => { if (!l.renderedSpec) return false; const { edit, ...r } = l.renderedSpec; return JSON.stringify(specOf(l)) !== JSON.stringify(r); };
-  const clientId = "comic-studio-" + Math.random().toString(36).slice(2);
   const thumbOf = (l) => l.type === "plate" ? "#555" : l.type === "panel" ? `#333 url('${l.imgUrl}') center/cover` : l.imgUrl ? `#333 url('${l.imgUrl}') center/contain no-repeat` : l.type === "crowd" ? "#8a8f98" : colorOf(l.charId);
 
   function jobText(l) {
@@ -2392,26 +2511,10 @@
         body: JSON.stringify(rbody) });
       const recipe = await rr.json();
       if (!rr.ok) throw new Error(recipe.error || "recipe failed");
-      const pr = await fetch("/prompt", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: recipe.prompt, client_id: clientId }) });
-      const pj = await pr.json();
-      if (!pr.ok || !pj.prompt_id) throw new Error(pj.error ? (pj.error.message || JSON.stringify(pj.error)) : "ComfyUI rejected the job");
-      l.job.msg = "queued in ComfyUI"; if (S.sel === l.id) renderProps();
-      for (;;) {
-        await new Promise((r) => setTimeout(r, 1500));
-        const h = await api(`/history/${pj.prompt_id}`);
-        const e = h[pj.prompt_id];
-        if (!e) {
-          const q = await api("/queue");
-          const running = q.queue_running.some((x) => x[1] === pj.prompt_id);
-          l.job.msg = running ? "rendering..." : `waiting (${q.queue_pending.length} in queue)`;
-          if (S.sel === l.id) $("pJob") && ($("pJob").innerHTML = jobText(l));
-          continue;
-        }
-        if (e.status && e.status.status_str === "error") {
-          const m = (e.status.messages || []).find((x) => x[0] === "execution_error");
-          throw new Error(m ? `${m[1].node_type}: ${m[1].exception_message}` : "render failed");
-        }
+      const e = await CSQueue.run(recipe.prompt, { label: l.name || rname, kind: opt && opt.edit ? "edit" : rname.replace(/_/g, " "),
+        retry: () => renderLayer(l, opt),
+        onMsg: (m) => { if (!l.job) return; l.job.msg = m; if (S.sel === l.id) $("pJob") && ($("pJob").innerHTML = jobText(l)); } });
+      {
         const im = ((e.outputs[recipe.output_node] || {}).images || [])[0];
         if (!im) throw new Error("render finished without an image");
         const url = `/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder)}&type=${im.type}`;
@@ -2422,43 +2525,24 @@
         if (opt && opt.edit) l.renderedSpec = { ...spec, edit: opt.edit };
         if (opt && opt.after) opt.after(l, oldBox, oldH);
         addVersion(l, { imgUrl: url, spec: l.renderedSpec, t: Date.now(), ...(l.figures && l.type === "crowd" ? { figures: l.figures } : {}) });
-        break;
       }
     } catch (err) {
-      l.err = err.message; console.error(err);
+      if (!err.cancelled) { l.err = err.message; console.error(err); }
     } finally {
       clearInterval(tick); l.job = null; renderProps(); renderLayers(); draw(); save();
     }
   }
 
   // ---------- make panel (M3) ----------
-  async function runRecipe(name, params, onMsg) {
+  async function runRecipe(name, params, onMsg, label) {
     const rr = await fetch(`/comic/api/recipe/${name}`, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(params) });
     const recipe = await rr.json();
     if (!rr.ok) throw new Error(recipe.error || "recipe failed");
-    const pr = await fetch("/prompt", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: recipe.prompt, client_id: clientId }) });
-    const pj = await pr.json();
-    if (!pr.ok || !pj.prompt_id) throw new Error(pj.error ? (pj.error.message || JSON.stringify(pj.error)) : "ComfyUI rejected the job");
-    const t0 = Date.now();
-    for (;;) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const h = await api(`/history/${pj.prompt_id}`), e = h[pj.prompt_id];
-      if (!e) {
-        const q = await api("/queue");
-        const running = q.queue_running.some((x) => x[1] === pj.prompt_id);
-        onMsg(`${running ? "working" : "waiting in queue"} ${Math.round((Date.now() - t0) / 1000)}s`); continue;
-      }
-      if (e.status && e.status.status_str === "error") {
-        const m = (e.status.messages || []).find((x) => x[0] === "execution_error");
-        throw new Error(m ? `${m[1].node_type}: ${m[1].exception_message}` : "job failed");
-      }
-      const ims = (e.outputs[recipe.output_node] || {}).images || [], im = ims[0];
-      if (!im) throw new Error("finished without an image");
-      const url = (x) => `/view?filename=${encodeURIComponent(x.filename)}&subfolder=${encodeURIComponent(x.subfolder)}&type=${x.type}`;
-      return { ...im, url: url(im), all: ims.map((x) => ({ ...x, url: url(x) })), outputs: e.outputs };
-    }
+    const e = await CSQueue.run(recipe.prompt, { label: label || name.replace(/_/g, " "), kind: name.replace(/_/g, " "), onMsg: onMsg || (() => {}) });
+    const ims = (e.outputs[recipe.output_node] || {}).images || [], im = ims[0];
+    if (!im) throw new Error("finished without an image");
+    return { ...im, url: CSQueue.view(im), all: ims.map((x) => ({ ...x, url: CSQueue.view(x) })), outputs: e.outputs };
   }
 
   const isFigure = (l) => l.type === "character" || l.type === "pair" || l.type === "crowd";
@@ -2594,8 +2678,10 @@ Cancel = render them first (Render all)`)) {
       || S.layers.filter((l) => l.type === "crowd" && shown(l)).reverse().find((l) => inCrowd(l, px, py));
   }
   function setTool(t) {
+    const wasPlace = S.tool === "place" || S.tool === "crowd";
     S.tool = t;
-    $("charPal").classList.toggle("show", (t === "place" || t === "crowd") && S.mode !== "page");
+    if (!wasPlace) S.palHidden = false;              // entering the Place tool always shows the list
+    palApply();
     document.querySelectorAll(".tool[data-tool]").forEach((b) => b.classList.toggle("active", b.dataset.tool === (t === "crowd" ? "place" : t)));
     if (S.bank) renderChars();
     cv.style.cursor = t === "pan" ? "grab" : t === "place" || t === "crowd" ? "crosshair" : t === "brush" ? "none" : "default";
@@ -2769,7 +2855,7 @@ Cancel = render them first (Render all)`)) {
     if ((e.ctrlKey || e.metaKey) && (e.key === "y" || e.key === "Y")) { e.preventDefault(); redo(); return; }
     if (e.code === "Space") { S.spaceDown = true; cv.style.cursor = "grab"; e.preventDefault(); }
     else if (e.key === "v" || e.key === "V") setTool("move");
-    else if (e.key === "p" || e.key === "P") setTool("place");
+    else if (e.key === "p" || e.key === "P") { S.palHidden = false; setTool("place"); }
     else if (e.key === "h" || e.key === "H") setTool("pan");
     else if ((e.key === "c" || e.key === "C") && S.mode !== "page") setTool("crowd");
     else if (e.key === "f" || e.key === "F") fit();
@@ -2787,12 +2873,16 @@ Cancel = render them first (Render all)`)) {
   });
   window.addEventListener("keyup", (e) => { if (e.code === "Space") { S.spaceDown = false; setTool(S.tool); } });
 
-  document.querySelectorAll(".tool[data-tool]").forEach((b) => b.onclick = () => setTool(b.dataset.tool));
+  document.querySelectorAll(".tool[data-tool]").forEach((b) => b.onclick = () => {
+    if (b.dataset.tool === "place" && (S.tool === "place" || S.tool === "crowd")) { S.palHidden = !S.palHidden; palApply(); return; }  // toggles the list
+    setTool(b.dataset.tool);
+  });
   $("plToggle").onclick = () => togglePanelList();
   $("plAdd").onclick = () => (S.mode === "page" && window.CSPages ? window.CSPages.addPage() : addPanel(false));
   $("fit").onclick = fit;
   $("makePanel").onclick = makePanel;
   $("renderAll").onclick = renderAll;
+  $("panelExport").onclick = exportPanel;
   // app menu (File / Edit / View): click to open, hover to switch while one is open
   function closeMenus() { document.querySelectorAll(".menu.open").forEach((m) => m.classList.remove("open")); }
   document.querySelectorAll(".menu > .mtop").forEach((b) => {
@@ -2835,7 +2925,7 @@ Cancel = render them first (Render all)`)) {
   window.addEventListener("resize", () => { layoutSide(); resize(); });
 
   S.mode = "panel";
-  window.CS = { S, $, api, status, hint, save, draw, fit, renderLayers, renderProps, runRecipe, pictureAsView, poseGallery, bwFields, wireBwFields, BW_DEF, poseFromPicture, charBox, figurePx, previewAngle, storePanel, setTool, ctx, reloadBank, resize, esc, renderPanelList, enableReorder, moveItem };
+  window.CS = { S, $, api, status, hint, save, draw, fit, renderLayers, renderProps, runRecipe, renderLayer, pictureAsView, poseGallery, bwFields, wireBwFields, BW_DEF, poseFromPicture, charBox, figurePx, previewAngle, storePanel, setTool, ctx, reloadBank, resize, esc, renderPanelList, enableReorder, moveItem, renderFinish, layerIcon, layerKind };
   layoutSide(); toggleMinimap(mmOn); togglePanelList(LS.get("panelList", "1") === "1"); setTool("move");
-  init().catch((e) => { status("error: " + e.message); console.error(e); });
+  CS.ready = init().catch((e) => { status("error: " + e.message); console.error(e); });   // nav.js waits for it
 })();

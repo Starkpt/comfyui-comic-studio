@@ -10,6 +10,7 @@
     // key        element                            side     min  max  default  collapsible
     { key: "panel", sel: "#panels", side: "right", min: 240, max: 720, def: 300, collapsible: true, old: "sideW" },
     { key: "plist", sel: "#panelList", side: "left", min: 140, max: 250, def: 200, collapsible: false, old: "plW" },
+    { key: "place", sel: "#placeSide", side: "left", min: 180, max: 420, def: 230, collapsible: false },
     { key: "lib-left", sel: "#create .cr-left", side: "left", min: 240, max: 560, def: 340, collapsible: true },
     { key: "lib-right", sel: "#create .cr-right", side: "right", min: 300, max: 680, def: 370, collapsible: false },
     { key: "cn-left", sel: "#createNew .cn-left", side: "left", min: 200, max: 440, def: 260, collapsible: true },

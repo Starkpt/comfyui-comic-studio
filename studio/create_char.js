@@ -1,7 +1,7 @@
 // Comic Studio, Assets > Create > Character: the step-by-step character creator. Steps are listed in the left
 // sidebar; each step is a set of cards with drawn tiles. Choices map to option ids of bank/taxonomy (body, hair,
 // face), so the prompt is assembled exactly like a Library asset (library.assemble).
-//   1 Base: race (decides the genders), gender, somatotype, composition (variants resolve per gender)
+//   1 Base: gender, race (races without that gender are greyed out), frame (proportions), composition (muscle / fat; variants resolve per gender)
 //   2 Head: hair length / style / texture / bangs / extras / color, eyes, facial hair (male), expression, face marks
 //   3 Body: age, height (+ meters), skin, tan, chest, markings & tattoos, limbs (one-sided ones: right / both / left)
 //   4 Outfit: saved library pieces, full outfits, top / outerwear / bottom / legwear / footwear (+ color), headwear,
@@ -23,7 +23,10 @@
   const esc = (t) => String(t == null ? "" : t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const KEY = "comicStudio.cn.char";
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (e) { return {}; } };
-  const st = load();          // base: race, gender (ids), soma, comp (labels); head: {key: id | [ids]}; step
+  const st = load();          // base: race, gender (ids), soma (= frame), comp (labels); head: {key: id | [ids]}; step
+  // Somatotype became Frame (2026-12-04): old labels -> the frame option that kept their proportions
+  const OLD_FRAME = { Ectomorph: "Long-limbed", Mesomorph: "Broad", Endomorph: "Pear" };
+  if (OLD_FRAME[st.soma]) st.soma = OLD_FRAME[st.soma];
   st.head = st.head || {};
   st.body = st.body || {};
   st.body.marks = st.body.marks || {};
@@ -36,7 +39,7 @@
   const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) { /* ignore */ } };
   let T = null, main = null, promptTimer = null;
 
-  const STEPS = [["base", "Base", "race, gender, build"], ["head", "Head", "hair, eyes, face"], ["body", "Body", "age, height, skin, marks"],
+  const STEPS = [["base", "Base", "gender, race, build"], ["head", "Head", "hair, eyes, face"], ["body", "Body", "age, height, skin, marks"],
     ["outfit", "Outfit", "clothes, accessories, items"], ["extra", "Extra details", "your own tags"]];
   // step 4 data: options = [ids, label, shapes]; a shape is [kind, default color]; "C" = the card's chosen color
   const COLORS = [["black", "#2b2b31"], ["white", "#ececf2"], ["grey", "#8d9098"], ["red", "#b8322e"], ["orange", "#e07a2e"],
@@ -192,7 +195,7 @@
       const w = (ns, path) => ns.forEach((n) => { if (n.source === "user" && n.tags) own.push({ d, n, path: path.join(" > ") }); w(n.children || [], path.concat(n.label)); });
       w(t.nodes, []);
     }
-    T = { own, race: grp("race"), gender: grp("gender"), assets: assets.filter((a) => ["clothing", "accessory", "item"].includes(a.kind)), soma: flat(grp("somatotype")), comp: flat(grp("composition")),
+    T = { own, race: grp("race"), gender: grp("gender"), assets: assets.filter((a) => ["clothing", "accessory", "item"].includes(a.kind)), soma: flat(grp("frame")), comp: flat(grp("composition")),
       age: grp("age_adult"), height: grp("height"), tan: grp("tan"), chest: (find("chest") || {}).children || chestF.concat(chestM),
       skinNat: ((find("natural_colors") || {}).children || []), skinCol: ((find("colored_skin") || {}).children || []),
       ix: { body: index(body), hair: index(hair), face: index(face), clothing: index(clothing), accessories: index(accessories), items: index(items) } };
@@ -206,7 +209,7 @@
     const c = list.filter((n) => n.label === label);
     return c.find((n) => n.when && n.when.gender === st.gender) || c.find(fits) || (!st.gender ? c[0] : null);
   }
-  const locked = () => !st.race || !st.gender;     // everything after Race and Gender depends on them
+  const locked = () => !st.race || !st.gender;     // everything after Gender and Race depends on them
   const headCards = () => HEAD.filter((c) => (!c.male || st.gender === "male") && (!c.needMulti || (st.head.multi || []).length));
   function picks() {
     const p = [];
@@ -234,26 +237,38 @@
     return `<button class="cn-opt ${sel ? "sel" : ""}" data-g="${group}" data-v="${esc(value)}" ${dis ? "disabled" : ""} title="${esc(title || "")}">
       ${svg}<span class="lb">${esc(label)}</span>${sub ? `<span class="sub">${sub}</span>` : ""}</button>`;
   }
+  // rendered tiles (tools/make_tiles.py, served from output/ by ComfyUI's /view); the drawing shows when there is none
+  // sets: race (race__gender), frame (race__gender__frame), comp (race__gender[__frame]__comp)
+  const TILES = (set) => `/view?type=output&subfolder=comic_studio/tiles/${set}/236x184&filename=`;
+  const pic = (key, svg, set = "race") => `<span class="cn-pic"><img class="sil scene" src="${TILES(set)}${encodeURIComponent(key)}.png" alt=""
+    onerror="this.parentNode.classList.add('nopic')">${svg}</span>`;
   function card(n, title, note, body, extraClass = "") {
     return `<div class="cr-card cn-step ${extraClass}"><h3><span class="num">${n}</span>${title}<span class="note">${note}</span></h3><div class="cn-opts">${body}</div></div>`;
   }
 
   // ---------------------------------------------------------------- step 1: base
   function baseCards() {
-    const SH = window.CSShapes, g = st.gender || "other", ok = allowed(), r = raceNode();
-    const races = T.race.map((n) => tile("race", n.id, SH.race(n.id), n.label, { sel: st.race === n.id,
-      title: (n.tags_by_gender ? Object.entries(n.tags_by_gender).map(([k, v]) => `${k}: ${v}`).join("\n") : n.tags || "no extra tags") +
+    const SH = window.CSShapes, g = st.gender || "other", r = raceNode();
+    const has = (n, gd) => !n.genders || n.genders.includes(gd);
+    const genders = T.gender.map((n) => tile("gender", n.id, pic(`${r && has(r, n.id) ? r.id : "human"}__${n.id}`, SH.body(n.id)), n.label,
+      { sel: st.gender === n.id, sub: GENDER_INFO[n.id] || "", title: n.tags })).join("");
+    const races = T.race.map((n) => tile("race", n.id, pic(`${n.id}__${has(n, st.gender) ? st.gender : (n.genders || [])[0]}`,
+      SH.race(n.id)), n.label, { sel: st.race === n.id, dis: !!st.gender && !has(n, st.gender),
+      title: (st.gender && !has(n, st.gender) ? `Not available as ${st.gender}\n` : "") +
+        (n.tags_by_gender ? Object.entries(n.tags_by_gender).map(([k, v]) => `${k}: ${v}`).join("\n") : n.tags || "no extra tags") +
         `\nGenders: ${(n.genders || []).join(", ")}` })).join("");
-    const genders = T.gender.map((n) => tile("gender", n.id, SH.body(n.id), n.label, { sel: st.gender === n.id, dis: !ok.includes(n.id),
-      sub: GENDER_INFO[n.id] || "", title: ok.includes(n.id) ? n.tags : `Not available for ${r ? r.label : "this race"}` })).join("");
+    const nRaces = st.gender ? T.race.filter((n) => has(n, st.gender)).length : T.race.length;
     const somas = labels(T.soma).map((l) => { const n = resolve(T.soma, l);
-      return tile("soma", l, SH.body(g, l), l, { sel: st.soma === l, dis: !n, title: n ? n.tags : "Not for this gender" }); }).join("");
+      const fkey = `${r && has(r, g) ? r.id : "human"}__${g}__${n ? n.id : ""}`;
+      return tile("soma", l, n ? pic(fkey, SH.body(g, l), "frame") : SH.body(g, l), l, { sel: st.soma === l, dis: !n, title: n ? n.tags : "Not for this gender" }); }).join("");
     const comps = labels(T.comp).map((l) => { const n = resolve(T.comp, l);
-      return tile("comp", l, SH.body(g, st.soma, l), l, { sel: st.comp === l, dis: !n, title: n ? n.tags : "Not for this gender" }); }).join("");
-    return card(1, "Race", "pick one; it decides which genders are available", races) +
-      card(2, "Gender", r ? `${r.label}: ${ok.join(", ")}` : "pick a race first to see which apply", genders) +
-      card(3, "Somatotype", locked() ? "pick a race and a gender first: the options depend on them" : "the frame: lean, V-shaped or round", somas, locked() ? "cn-locked" : "") +
-      card(4, "Composition", locked() ? "pick a race and a gender first" : "muscle and fat on that frame", comps, locked() ? "cn-locked" : "");
+      const fr = st.soma && resolve(T.soma, st.soma);   // tiles follow the picked frame (tools/make_tiles.py --set comp)
+      const ckey = [r && has(r, g) ? r.id : "human", g, ...(fr ? [fr.id] : []), n ? n.id : ""].join("__");
+      return tile("comp", l, n ? pic(ckey, SH.body(g, st.soma, l), "comp") : SH.body(g, st.soma, l), l, { sel: st.comp === l, dis: !n, title: n ? n.tags : "Not for this gender" }); }).join("");
+    return card(1, "Gender", "pick one; it decides which races are available", genders) +
+      card(2, "Race", st.gender ? `${nRaces} races as ${st.gender}` : "pick a gender first to see which apply (a one-gender race sets it)", races) +
+      card(3, "Frame", locked() ? "pick a gender and a race first: the options depend on them" : "proportions: shoulders, waist, hips, legs (optional)", somas, locked() ? "cn-locked" : "") +
+      card(4, "Composition", locked() ? "pick a gender and a race first" : "muscle and fat on that frame (optional)", comps, locked() ? "cn-locked" : "");
   }
   // ---------------------------------------------------------------- step 2: head
   function headState() {             // what the head drawings show: the current choices
@@ -306,7 +321,7 @@
     }).join(""));
     let i = 0;
     return card(++i, "Age", "adult ages", ages) +
-      card(++i, "Height", `the scale uses meters: <input type="number" id="cnHm" step="0.01" min="0.5" max="3" value="${hm.toFixed(2)}"> m
+      card(++i, "Height", `the scale uses meters: <input class="num" inputmode="decimal" id="cnHm" step="0.01" min="0.5" max="3" value="${hm.toFixed(2)}"> m
         <span class="note">(dashed line = average)</span>`, heights) +
       card(++i, "Skin", "natural tones and colored skin", skin) +
       card(++i, "Tan", "pick one", tans) +
@@ -360,8 +375,8 @@
   function summary() {             // [step id, step label, [[label, detail]]]
     const lab = (list, id) => (list.find((n) => n.id === id) || {}).label || id;
     const B = st.body, out = [];
-    out.push(["base", "Base", [["Race", st.race && lab(T.race, st.race)], ["Gender", st.gender && lab(T.gender, st.gender)],
-      ["Somatotype", st.soma], ["Composition", st.comp]].filter((x) => x[1])]);
+    out.push(["base", "Base", [["Gender", st.gender && lab(T.gender, st.gender)], ["Race", st.race && lab(T.race, st.race)],
+      ["Frame", st.soma], ["Composition", st.comp]].filter((x) => x[1])]);
     out.push(["head", "Head", headCards().flatMap((c) => [].concat(st.head[c.key] || []).map((id) =>
       [c.title, (c.opts.find(([i]) => i === id) || [, id])[1]]))]);
     const marks = Object.entries(B.marks).map(([id, side]) => [(T.ix.body[id] || {}).label || id, side !== "both" ? side : ""]);
@@ -541,6 +556,7 @@
         if (st.gender && !ok.includes(st.gender)) delete st.gender;
         if (!st.gender && ok.length === 1) st.gender = ok[0];      // e.g. Lamia -> female, Robot -> other
       }
+      if (group === "gender" && st.race && st.gender && !allowed().includes(st.gender)) delete st.race;   // e.g. Lamia, then Male
     }
     const y = main.scrollTop; keep(); draw(); main.scrollTop = y;
   }
@@ -572,7 +588,7 @@
     loadAsset(a) {
       const c = a.creator || {};
       for (const k of Object.keys(st)) delete st[k];
-      Object.assign(st, { step: "base", race: c.race, gender: c.gender, soma: c.soma, comp: c.comp, head: c.head || {},
+      Object.assign(st, { step: "base", race: c.race, gender: c.gender, soma: OLD_FRAME[c.soma] || c.soma, comp: c.comp, head: c.head || {},
         body: c.body || { marks: {} }, outfit: c.outfit || { colors: {}, wear: {} }, extra: c.extra || { own: [] },
         meta: { name: a.name, notes: a.notes || "", extra_tags: a.extra_tags || "", extra_neg: a.extra_neg || "",
           base_layer: a.base_layer !== false, savedId: a.id, savedName: a.name } });

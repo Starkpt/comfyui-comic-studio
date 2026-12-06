@@ -1,6 +1,6 @@
 // Comic Studio: silhouettes for the step-by-step creator (no icon library). Race busts (60x60) show what sets
 // each race apart (ears, horns, wings, tusks, tails, skin tint); body figures (60x100) are built from a few
-// widths (shoulders, chest, waist, hips, limbs) that gender, somatotype and composition change.
+// widths (shoulders, chest, waist, hips, limbs) that gender, frame and composition change.
 (() => {
   "use strict";
   const BASE = "currentColor";
@@ -90,6 +90,14 @@
   };
   const scale = (p, w, l) => { p.sh *= w; p.ch *= w; p.wa *= w; p.hi *= w; p.arm *= l; p.leg *= l; p.breast *= w; };
   const MOD = {   // by option label (lower case)
+    // frame (proportions only)
+    petite: (p) => { scale(p, 0.86, 0.88); },
+    "long-limbed": (p) => { scale(p, 0.93, 0.88); },
+    broad: (p) => { p.sh += 3.5; p.ch += 1.5; p.wa -= 0.5; },
+    hourglass: (p) => { p.wa -= 1.5; p.hi += 3; p.ch += 1; },
+    pear: (p) => { p.sh -= 1; p.hi += 3.5; p.leg *= 1.1; },
+    stocky: (p) => { p.sh += 3; p.ch += 2.5; p.wa += 2.5; p.hi += 2.5; p.arm *= 1.2; p.leg *= 1.3; },
+    // old somatotype labels (characters saved before Frame)
     ectomorph: (p) => { scale(p, 0.78, 0.68); },
     mesomorph: (p) => { p.sh += 4; p.ch += 2; p.wa -= 1; p.arm *= 1.35; p.leg *= 1.2; },
     endomorph: (p) => { p.sh += 1.5; p.ch += 2.5; p.wa += 6; p.hi += 4.5; p.arm *= 1.5; p.leg *= 1.5; p.belly = 4; p.breast *= 1.3; },
@@ -100,7 +108,7 @@
     athletic: (p) => { p.sh += 1.5; p.arm *= 1.18; p.leg *= 1.12; p.abs = 1; },
     muscular: (p) => { p.sh += 3; p.ch += 1.5; p.arm *= 1.45; p.leg *= 1.3; p.abs = 1; p.pecs = 1; },
     "very muscular": (p) => { p.sh += 4.5; p.ch += 2.5; p.arm *= 1.7; p.leg *= 1.45; p.abs = 1; p.pecs = 1; },
-    curvy: (p) => { p.hi += 3.5; p.wa -= 0.5; p.breast += 1.2; p.leg *= 1.2; },
+    curvy: (p) => { p.hi += 1.5; p.breast += 1.2; p.leg *= 1.3; },
     plump: (p) => { p.wa += 3; p.hi += 2; p.arm *= 1.25; p.leg *= 1.25; p.belly = 2.5; p.breast += 0.8; },
     overweight: (p) => { p.wa += 6; p.hi += 3.5; p.ch += 2; p.arm *= 1.45; p.leg *= 1.45; p.belly = 5; p.breast += 1; },
     obese: (p) => { p.wa += 9.5; p.hi += 5.5; p.ch += 3.5; p.sh += 1.5; p.arm *= 1.75; p.leg *= 1.7; p.belly = 8; p.breast += 1.5; },

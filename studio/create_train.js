@@ -80,16 +80,16 @@
     const steps = Math.max(600, Math.min(2000, Math.round(ds.length * 30 / 100) * 100 || 1000));
     const B = T.build && T.build.k === k ? T.build : null;
     el.innerHTML = `<div class="cr-card"><h3>LoRA training set (${ds.length} images)</h3>
-      <div class="row"><span>Images</span><span><input type="number" id="trN" min="4" max="80" value="${def}"> per build
+      <div class="row"><span>Images</span><span><input class="num" inputmode="decimal" id="trN" min="4" max="80" value="${def}"> per build
         <button id="trBuild" class="${B ? "danger" : ""}">${B ? "Stop" : ds.length ? "Add more" : "Build dataset"}</button></span></div>
       <div class="note" id="trMsg">${B ? esc(B.msg || "") : `Varied renders with captions written from the asset (${C.kind === "character" ? "poses, expressions, angles, backgrounds; identity tags left out so the trigger word learns them" :
         C.kind === "location" ? "times, weather, angles" : "worn/held by varied people and alone"}). Trigger word: <b>${esc(D.trigger || D.id)}</b>. Remove bad images before training.`}</div>
       ${ds.length ? `<div class="cr-ds">${ds.map((r) => `<figure title="${esc(r.caption)}"><img src="/comic/api/asset_file/${C.kind}/${D.id}/dataset/${r.file}" loading="lazy">
         <figcaption><a data-cap="${r.file}" title="Edit caption">&#x270E;</a><a data-rm="${r.file}" title="Remove from the set">&#x2715;</a></figcaption></figure>`).join("")}</div>` : ""}
       <h3 style="margin-top:12px">Train</h3>
-      <div class="row"><span>Steps</span><input type="number" id="trSteps" min="10" max="4000" step="50" value="${st.steps && !run ? st.steps : steps}"></div>
-      <div class="row"><span>Rank / LR</span><span><input type="number" id="trRank" value="${st.rank || 16}" min="4" max="64">
-        <input type="number" id="trLr" value="${st.lr || 0.001}" step="0.0001"></span></div>
+      <div class="row"><span>Steps</span><input class="num" inputmode="decimal" id="trSteps" min="10" max="4000" step="50" value="${st.steps && !run ? st.steps : steps}"></div>
+      <div class="row"><span>Rank / LR</span><span><input class="num" inputmode="decimal" id="trRank" value="${st.rank || 16}" min="4" max="64">
+        <input class="num" inputmode="decimal" id="trLr" value="${st.lr || 0.001}" step="0.0001"></span></div>
       ${run ? `<div class="cr-bar"><i style="width:${Math.round(100 * (st.step || 0) / st.steps)}%"></i></div>
         <div class="note">Training ${esc(st.tag)}: step ${st.step || 0}/${st.steps}, ${Math.round((st.elapsed || 0) / 60)} min${st.step ? `, about ${Math.round((st.steps - st.step) * (st.elapsed / st.step) / 60)} min left` : ""}</div>
         <div class="btns"><button class="danger" id="trCancel">Cancel training</button></div>` :

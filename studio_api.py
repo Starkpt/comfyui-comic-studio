@@ -28,6 +28,12 @@ async def studio_index(request):
     return web.FileResponse(os.path.join(STUDIO_DIR, "index.html"), headers=NO_CACHE)
 
 
+# every mode has its own address (studio/nav.js reads the path and switches the mode); same page for all of them
+for _mode_path in ("/comic/panel", "/comic/page", "/comic/keyframes", "/comic/assets", "/comic/assets/library",
+                   "/comic/assets/create"):
+    R.get(_mode_path)(studio_index)
+
+
 @R.get("/comic/docs")
 async def studio_docs(request):
     """The user manual as a page (studio/docs.html renders the pack's docs/USER_MANUAL.md in the browser)."""
@@ -60,8 +66,10 @@ async def studio_bank(request):
         try:
             c = b.character(cid)
             o = b.options(cid)
+            slots = {on: {k: (v[0] if isinstance(v, list) and v else v) for k, v in ((od or {}).get("colors") or {}).items()}
+                     for on, od in (c.get("outfits") or {}).items()}       # color slots per outfit (Panel Colors field)
             chars.append({"id": cid, "name": c.get("name", cid), "height_m": (c.get("identity") or {}).get("height_m"),
-                          "outfits": o["outfits"], "default_variant": o["default_variant"]})
+                          "outfits": o["outfits"], "default_variant": o["default_variant"], "slots": slots})
         except Exception as e:
             chars.append({"id": cid, "error": str(e)})
     locs = []
@@ -747,14 +755,75 @@ BODY_COLORS = [[255, 0, 0], [255, 85, 0], [255, 170, 0], [255, 255, 0], [170, 25
 
 
 def _pose_keypoints(path):
-    """A skeleton picture -> its 18 body joints [[x, y] | None] (read back from the joint dots' colors)."""
+    """A skeleton picture -> its 18 body joints [[x, y] | None] (read back from the joint dots' colors). Only round dots
+    count: DWPose skeletons with hands also have thin hand lines in the same colors, and blue hand dots like the left
+    knee's (that one is told apart by the thigh line)."""
+    from scipy import ndimage
     a = np.array(Image.open(path).convert("RGB")).astype(np.int16)
-    out = []
-    for c in BODY_COLORS:
-        m = np.abs(a - np.array(c, np.int16)).sum(2) < 40
-        ys, xs = np.nonzero(m)
-        out.append([round(float(xs.mean()), 1), round(float(ys.mean()), 1)] if len(xs) >= 12 else None)
+    disk = np.array([[0, 1, 1, 1, 0], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [0, 1, 1, 1, 0]], bool)
+    out = [None] * 18
+    near = lambda lab, mask, n, ref: lab == 1 + min(range(n), key=lambda j: (lambda c: (c[1] - ref[0]) ** 2 + (c[0] - ref[1]) ** 2)(
+        ndimage.center_of_mass(mask, lab, j + 1)))
+    for i in list(range(1, 14)) + [0, 14, 15, 16, 17]:              # body first: the face points are found near it
+        m = np.abs(a - np.array(BODY_COLORS[i], np.int16)).sum(2) < 40
+        if m.sum() < 12:
+            continue
+        ref = (out[1] if i == 0 else (out[0] or out[1])) if (i == 0 or i >= 14) else None
+        dots = ndimage.binary_opening(m, structure=disk)              # thin lines go, dots (radius 4) stay
+        lab, n = ndimage.label(dots)
+        if n == 0:                                                    # no clean dot (broken up by the face dots):
+            dots = m; lab, n = ndimage.label(m)                       # pieces of the raw color
+        if n == 1:
+            sel = lab == 1
+        elif ref is not None:                                         # nose near the neck, eyes / ears near the nose
+            sel = near(lab, dots, n, ref)
+        elif i == 12:
+            sel = _knee_dot(a, dots, out[11])
+        else:
+            sel = lab == (np.bincount(lab.ravel())[1:].argmax() + 1)
+        ys, xs = np.nonzero(sel)
+        out[i] = [round(float(xs.mean()), 1), round(float(ys.mean()), 1)] if len(xs) >= 6 else None
     return out, a.shape[1], a.shape[0]
+
+
+def _knee_dot(a, dots, hip):
+    """Several blue dots (the left knee + hand dots): the knee's is the one at the end of the left thigh line (limb
+    color [0, 170, 255] at 60%) farthest from the hip."""
+    from scipy import ndimage
+    lab, n = ndimage.label(dots)
+    thigh = np.abs(a - np.array([0, 102, 153], np.int16)).sum(2) < 30
+    ys, xs = np.nonzero(thigh)
+    if not len(xs) or hip is None:
+        return lab == (np.bincount(lab.ravel())[1:].argmax() + 1)
+    k = int(np.argmax((xs - hip[0]) ** 2 + (ys - hip[1]) ** 2))
+    cs = ndimage.center_of_mass(dots, lab, range(1, n + 1))
+    best = min(range(n), key=lambda j: (cs[j][1] - xs[k]) ** 2 + (cs[j][0] - ys[k]) ** 2)
+    return lab == best + 1
+
+
+def _dummy_points(view, pid):
+    """A catalog view's exact joints: DWPose's keypoints (<id>_kps.json) moved into the skeleton frame with the
+    transform saved next to them (<id>_frame.json, written by tools/pose_dummies.py). None if either is missing."""
+    import json as _j
+    base = os.path.join(_dummy_dir(), view, pid)
+    if not (os.path.exists(base + "_frame.json") and os.path.exists(base + "_kps.json")):
+        return None
+    fr = _j.load(open(base + "_frame.json", encoding="utf-8"))
+    d = _j.load(open(base + "_kps.json", encoding="utf-8"))
+    d = d[0] if isinstance(d, list) else d
+    if not d.get("people"):
+        return None
+    cw, ch = float(d.get("canvas_width") or 1), float(d.get("canvas_height") or 1)
+    v = np.array(d["people"][0]["pose_keypoints_2d"], float).reshape(-1, 3)
+    norm = v[:, :2].max() <= 1.5
+    pts = []
+    for x, y, c in v[:18]:
+        if c < 0.3:
+            pts.append(None); continue
+        if norm:
+            x, y = x * cw, y * ch
+        pts.append([round(x * fr["k"] + fr["dx"], 1), round(y * fr["k"] + fr["dy"], 1)])
+    return pts, int(fr["frame"][0]), int(fr["frame"][1])
 
 
 @R.get("/comic/api/pose_keypoints/{pid}")
@@ -769,9 +838,14 @@ async def studio_pose_keypoints(request):
         if sub.split(os.sep)[:2] != ["comic_studio", "poses"]:
             return web.json_response({"error": "the skeleton must come from output/comic_studio/poses"}, status=400)
         p = os.path.join(folder_paths.get_output_directory(), sub, os.path.basename(q["filename"]))
+    elif q.get("dummy"):                                   # a catalog view's skeleton (?dummy=<view>): Library > Poses
+        if q["dummy"] not in CAT_VIEWS:
+            return web.json_response({"error": "bad view"}, status=400)
+        p = os.path.join(_dummy_dir(), q["dummy"], pid + "_skeleton.png")
     if not os.path.isfile(p):
         return web.json_response({"error": "no such pose"}, status=404)
-    pts, W, H = _pose_keypoints(p)
+    exact = _dummy_points(q["dummy"], pid) if q.get("dummy") and not q.get("filename") else None
+    pts, W, H = exact if exact else _pose_keypoints(p)
     a = np.array(Image.open(p).convert("RGB")).astype(np.int16)
     hand = int((np.abs(a - np.array([0, 0, 255], np.int16)).sum(2) < 40).sum())   # hand joints are blue dots
     return web.json_response({"joints": BODY_JOINTS, "colors": BODY_COLORS, "points": pts, "frame": [W, H],
@@ -808,6 +882,200 @@ async def studio_pose_draw(request):
         return web.json_response(out)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=400)
+
+
+# ---- pose catalog (Assets > Library > Poses > Catalog): every known pose rendered as a blank dummy in 4 views by
+# comic-studio/tools/pose_dummies.py (bank/poses/catalog_<set>.yaml, output/comic_studio/pose_dummies/<view>/)
+CAT_VIEWS = ["front", "three_quarter", "side", "back"]
+CAT_SETS = ("single", "group")
+
+
+def _cat_file(cset):
+    if cset not in CAT_SETS:
+        raise ValueError("set must be single or group")
+    return os.path.join(_n.BANK_ROOT, "poses", f"catalog_{cset}.yaml")
+
+
+def _dummy_dir():
+    import folder_paths
+    return os.path.join(folder_paths.get_output_directory(), "comic_studio", "pose_dummies")
+
+
+def _pose_tool():
+    """tools/pose_dummies.py of the comic-studio repo (dev checkout only; not part of the published pack)."""
+    t = os.path.join(os.path.dirname(os.path.realpath(_n.BANK_ROOT)), "tools", "pose_dummies.py")
+    return t if os.path.isfile(t) else None
+
+
+_LIMBS = {"full": [(2, 5, "shoulders"), (3, 6, "elbows"), (4, 7, "wrists"), (8, 11, "hips"), (9, 12, "knees"),
+                   (10, 13, "ankles")],
+          "upper": [(2, 5, "shoulders"), (3, 6, "elbows"), (4, 7, "wrists")]}
+
+
+def _cat_check(p, view, base):
+    """What the view's skeleton lacks (same rule as tools/pose_dummies.py skeleton_check): [] = complete, ["skeleton"]
+    = none. A limb counts as missing when it's gone entirely: front / back need both sides, three-quarter / side one
+    side (the far limb can be hidden). Hand close-ups (framing "hands") need no body skeleton."""
+    import json as _j
+    if p.get("framing") == "hands":
+        return []
+    if not os.path.exists(base + "_skeleton.png") or not os.path.exists(base + "_kps.json"):
+        return ["skeleton"]
+    try:
+        kp = _j.load(open(base + "_kps.json", encoding="utf-8"))
+        pe = kp[0]["people"][0] if kp and kp[0].get("people") else {}
+    except Exception:
+        return ["skeleton"]
+    pts = pe.get("pose_keypoints_2d") or []
+    have = {i for i in range(len(pts) // 3) if pts[i * 3 + 2] > 0}
+    both = view in ("front", "back")
+    miss = [] if 1 in have else ["neck"]
+    for a, b, name in _LIMBS.get(p.get("framing"), _LIMBS["full"]):
+        n = (a in have) + (b in have)
+        if n == 0:
+            miss.append(name)                             # "wrists": both gone
+        elif both and n == 1:
+            miss.append("one " + name[:-1])               # "one wrist" (front / back views show both)
+    return miss
+
+
+@R.get("/comic/api/pose_catalog")
+async def studio_pose_catalog(request):
+    """{set, poses: [{id, label, group, tags, people, framing, source, use, notes, views: {view: {t, skeleton, line,
+    seed}}}], counts, tool} (explicit entries are never listed). t = the dummy's mtime (0 = not rendered yet)."""
+    import json as _j
+    import yaml
+    cset = request.rel_url.query.get("set", "single")
+    try:
+        f = _cat_file(cset)
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    poses = (yaml.safe_load(open(f, encoding="utf-8")) or {}).get("poses", []) if os.path.exists(f) else []
+    D = _dummy_dir()
+    ip = os.path.join(D, "index.json")
+    index = _j.load(open(ip, encoding="utf-8")) if os.path.exists(ip) else {}
+    out = []
+    for p in poses:
+        if p.get("flag") == "explicit":
+            continue
+        views = {}
+        for v in CAT_VIEWS:
+            base = os.path.join(D, v, p["id"])
+            t = int(os.path.getmtime(base + ".png")) if os.path.exists(base + ".png") else 0
+            views[v] = {"t": t, "skeleton": os.path.exists(base + "_skeleton.png"), "line": os.path.exists(base + "_line.png"),
+                        "seed": index.get(f"{v}/{p['id']}", {}).get("seed"),
+                        "miss": _cat_check(p, v, base) if t else [], "ok": v in (p.get("view_ok") or [])}
+        out.append({k: p.get(k) for k in ("id", "label", "group", "tags", "people", "framing", "source", "use", "notes")} | {"views": views})
+    done = sum(1 for p in out for v in p["views"].values() if v["t"])
+    return web.json_response({"set": cset, "poses": out, "tool": bool(_pose_tool()),
+                              "counts": {"poses": len(out), "renders": done, "jobs": len(out) * len(CAT_VIEWS),
+                                         "use": sum(1 for p in out if p["use"] is True),
+                                         "skip": sum(1 for p in out if p["use"] is False)}})
+
+
+@R.get("/comic/api/pose_dummy/{view}/{name}")
+async def studio_pose_dummy(request):
+    """A catalog render: <view>/<id>.png (dummy), <id>_skeleton.png, <id>_line.png."""
+    v, name = request.match_info["view"], os.path.basename(request.match_info["name"])
+    if v not in CAT_VIEWS or not name.endswith(".png"):
+        return web.Response(status=404)
+    p = os.path.join(_dummy_dir(), v, name)
+    return web.FileResponse(p, headers=NO_CACHE) if os.path.isfile(p) else web.Response(status=404)
+
+
+@R.put("/comic/api/pose_catalog/{pid}")
+async def studio_pose_catalog_edit(request):
+    """{set, use: true | false | null, notes, view_ok: {view: bool}}: the user's verdict on a catalog pose; view_ok
+    marks a flagged view as fine as it is (hidden limb). The file's header comments stay."""
+    import yaml
+    pid = request.match_info["pid"]
+    d = await request.json()
+    try:
+        f = _cat_file(d.get("set", "single"))
+        txt = open(f, encoding="utf-8").read()
+        head = "".join(ln for ln in txt.splitlines(True) if ln.startswith("#"))
+        data = yaml.safe_load(txt) or {}
+        e = next((p for p in data.get("poses", []) if p["id"] == pid), None)
+        if not e:
+            raise ValueError("no such pose")
+        if "use" in d:
+            if d["use"] not in (True, False, None):
+                raise ValueError("use must be true, false or null")
+            e["use"] = d["use"]
+        for v, ok in (d.get("view_ok") or {}).items():
+            if v not in CAT_VIEWS:
+                raise ValueError("unknown view")
+            cur = [x for x in (e.get("view_ok") or []) if x != v] + ([v] if ok else [])
+            if cur:
+                e["view_ok"] = [x for x in CAT_VIEWS if x in cur]
+            else:
+                e.pop("view_ok", None)
+        if "notes" in d:
+            n = " ".join(str(d["notes"] or "").split())
+            if n:
+                e["notes"] = n
+            else:
+                e.pop("notes", None)
+        open(f, "w", encoding="utf-8", newline="\n").write(head + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=120))
+        return web.json_response({"ok": True, "use": e.get("use"), "notes": e.get("notes"), "view_ok": e.get("view_ok") or []})
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
+@R.post("/comic/api/pose_catalog/{pid}/skeleton")
+async def studio_pose_catalog_skeleton(request):
+    """{view, subfolder, filename}: a skeleton fixed in the editor (POST /comic/api/pose_draw, same frame) replaces the
+    view's <id>_skeleton.png. The old one is kept in output/comic_studio/tests/pose_dummies_reroll/<view>/."""
+    import folder_paths, shutil
+    pid = os.path.basename(request.match_info["pid"])
+    d = await request.json()
+    try:
+        v = d.get("view")
+        if v not in CAT_VIEWS:
+            raise ValueError("bad view")
+        sub = os.path.normpath(str(d.get("subfolder", "")).replace("/", os.sep))
+        if sub.split(os.sep)[:2] != ["comic_studio", "poses"]:
+            raise ValueError("the skeleton must come from output/comic_studio/poses")
+        src = os.path.join(folder_paths.get_output_directory(), sub, os.path.basename(d["filename"]))
+        dst = os.path.join(_dummy_dir(), v, pid + "_skeleton.png")
+        if not os.path.exists(os.path.join(_dummy_dir(), v, pid + ".png")):
+            raise ValueError("this view is not rendered yet")
+        if os.path.exists(dst):
+            arch = os.path.join(folder_paths.get_output_directory(), "comic_studio", "tests", "pose_dummies_reroll", v)
+            os.makedirs(arch, exist_ok=True)
+            shutil.copyfile(dst, os.path.join(arch, f"{pid}_skeleton_before_edit_{int(_time.time())}.png"))
+        shutil.copyfile(src, dst)
+        fr = os.path.join(_dummy_dir(), v, pid + "_frame.json")       # DWPose's joints no longer match: the editor
+        if os.path.exists(fr):                                        # reads the edited skeleton picture from now on
+            os.replace(fr, os.path.join(arch, f"{pid}_frame_before_edit_{int(_time.time())}.json"))
+        return web.json_response({"ok": True})
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
+_REROLLS = {}
+
+
+@R.post("/comic/api/pose_catalog/{pid}/reroll")
+async def studio_pose_catalog_reroll(request):
+    """{set, view, seed}: render one view again with another seed (tools/pose_dummies.py --reroll, in the background;
+    the old files go to tests/pose_dummies_reroll/). Poll GET /comic/api/pose_catalog: the view's t changes."""
+    import subprocess, sys as _sys
+    pid = request.match_info["pid"]
+    d = await request.json()
+    tool = _pose_tool()
+    if not tool:
+        return web.json_response({"error": "re-rendering needs the comic-studio repo's tools/pose_dummies.py"}, status=400)
+    v, cset = d.get("view"), d.get("set", "single")
+    if v not in CAT_VIEWS or cset not in CAT_SETS or not _re.fullmatch(r"[a-z0-9_]+", pid):
+        return web.json_response({"error": "bad pose, view or set"}, status=400)
+    key = f"{v}/{pid}"
+    if key in _REROLLS and _REROLLS[key].poll() is None:
+        return web.json_response({"error": "already re-rendering"}, status=400)
+    seed = int(d.get("seed") or 8)
+    _REROLLS[key] = subprocess.Popen([_sys.executable, tool, "--set", cset, "--reroll", pid, "--view", v, "--seed", str(seed)],
+                                     cwd=os.path.dirname(os.path.dirname(tool)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return web.json_response({"ok": True, "seed": seed})
 
 
 @R.put("/comic/api/location/{lid}/floor_mask")
@@ -1232,6 +1500,30 @@ async def studio_asset_unexport(request):
         return _err(e)
 
 
+@R.get("/comic/api/asset_importable")
+async def studio_asset_importable(request):
+    """Hand-written Panel characters (bank/characters, not made in Assets) that have no Assets copy yet."""
+    lib = _lib()
+    have = {a["id"] for a in lib.list_assets("character")}
+    out = []
+    root = os.path.join(lib.BANK, "characters")
+    for cid in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        c = lib._yload(os.path.join(root, cid, "character.yaml")) or {}
+        if c and c.get("source") != "creator" and cid not in have and not cid.startswith("_"):
+            out.append({"id": cid, "name": c.get("name", cid), "forms": len(c.get("forms") or {}), "items": len(c.get("items") or [])})
+    return web.json_response(out)
+
+
+@R.post("/comic/api/asset_import/{cid}")
+async def studio_asset_import(request):
+    """Hand-written Panel character -> editable Assets character (same id); its Panel file is regenerated from the
+    asset (the original is kept as character.original.yaml)."""
+    try:
+        return web.json_response(_lib().import_bank_character(request.match_info["cid"]))
+    except Exception as e:
+        return _err(e)
+
+
 @R.post("/comic/api/asset_export/{aid}")
 async def studio_asset_export(request):
     """Character asset -> bank/characters/<id>/character.yaml (usable in Panel mode after a page reload)."""
@@ -1531,4 +1823,16 @@ async def studio_setup_download(request):
     if not m or not m.get("url"):
         return web.json_response({"error": "no direct download for this model"}, status=400)
     asyncio.get_running_loop().create_task(fr.download(m["id"]))
+    return web.json_response({"ok": True})
+
+
+@R.post("/comic/api/setup/install")
+async def studio_setup_install(request):
+    """Start installing one listed node pack (by id) in the background; state in GET /comic/api/setup."""
+    import asyncio
+    d = await request.json()
+    fr = _firstrun()
+    if not any(p["id"] == d.get("id") for p in fr.REQ.NODE_PACKS):
+        return web.json_response({"error": "unknown node pack"}, status=400)
+    asyncio.get_running_loop().create_task(fr.install_pack(d["id"]))
     return web.json_response({"ok": True})

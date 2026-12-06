@@ -389,7 +389,9 @@ class ComicPoseNormalize:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {"pose_kps": ("POSE_KEYPOINT",), "hands": ("BOOLEAN", {"default": True}),
-                             "face": ("BOOLEAN", {"default": True})}}
+                             "face": ("BOOLEAN", {"default": True})},
+                # back view: DWPose still puts a nose / eyes on the back of the head -> ControlNet draws a face
+                "optional": {"back_view": ("BOOLEAN", {"default": False, "tooltip": "Seen from behind: drop the nose, eyes and face points (ears stay)"})}}
 
     RETURN_TYPES = ("IMAGE", "STRING")
     RETURN_NAMES = ("poses", "info")
@@ -398,7 +400,7 @@ class ComicPoseNormalize:
     DESCRIPTION = ("DWPose keypoints -> one skeleton per person, redrawn in the pose library frame (896 x 1152, the size "
                    "and place of standing_front: torso length matched, soles on the same line). Left to right.")
 
-    def run(self, pose_kps, hands, face):
+    def run(self, pose_kps, hands, face, back_view=False):
         util, body = _aux_pose()
         K = body.Keypoint
         R = _pose_ref()
@@ -417,8 +419,10 @@ class ComicPoseNormalize:
             b = pts(p.get("pose_keypoints_2d"))
             if not b or sum(q is not None for q in b) < 5:
                 continue
+            if back_view:
+                b = [None if i in (0, 14, 15) else q for i, q in enumerate(b)]
             people.append({"body": b, "lh": pts(p.get("hand_left_keypoints_2d")), "rh": pts(p.get("hand_right_keypoints_2d")),
-                           "face": pts(p.get("face_keypoints_2d"))})
+                           "face": None if back_view else pts(p.get("face_keypoints_2d"))})
         if not people:
             raise ValueError("no person found in the picture")
         people.sort(key=lambda p: np.mean([q[0] for q in p["body"] if q]))
@@ -471,7 +475,10 @@ class ComicPoseNormalize:
             if face and p["face"] and any(p["face"]):
                 canvas = util.draw_facepose(canvas, [T(q) for q in p["face"]])
             imgs.append(torch.from_numpy(canvas.astype(np.float32) / 255.0))
-            info.append({"frame": [W2, H2], "hands": bool(p["lh"] or p["rh"])})
+            info.append({"frame": [W2, H2], "hands": bool(p["lh"] or p["rh"]),
+                         # source picture -> frame: x' = x * k + dx (source px, canvas = src size); lets a caller
+                         # place the picture the skeleton came from (pose dummies) on the skeleton
+                         "k": float(k), "dx": float(tx + ox), "dy": float(ty + oy), "src": [cw, ch]})
         return (torch.stack(imgs), json.dumps(info))
 
 

@@ -43,11 +43,12 @@
       <div class="cn-sidebox"><h4>Save</h4>
         <div class="row"><span>Name</span><input id="cpName" value="${esc(P.name)}" placeholder="e.g. hugging knees"></div>
         <div class="row"><span>Tags</span><input id="cpTags" value="${esc(P.tags)}" placeholder="prompt words for this pose"></div>
-        ${mine ? `<label class="chk"><input type="checkbox" id="cpReplace" ${P.replace ? "checked" : ""}> Replace ${esc(P.base)} (instead of a new pose)</label>` : ""}
+        ${mine ? `<label class="chk"><input type="checkbox" id="cpReplace" ${P.replace ? "checked" : ""}> Replace ${esc(P.base)} (instead of a new pose)</label>` : ""}</div></div>
+      <div class="cr-rfoot"><h4>Prompt</h4><div class="cr-prompt">${P.tags ? esc(P.tags) : '<span class="note">the Tags above</span>'}</div>
         <div class="btns"><button class="primary" id="cpSave" ${(P.method === "draw" ? K : P.res) && !P.job ? "" : "disabled"}>Save to pose library</button></div>
-        <div class="note" id="cpSaved">${P.saved ? `Saved as <b>${esc(P.saved)}</b>. Panel mode: select a character, Pose &rsaquo; Gallery.` : ""}</div></div></div>`;
+        <div class="cr-msg" id="cpSaved">${P.saved ? `Saved as <b>${esc(P.saved)}</b>. Panel mode: select a character, Pose &rsaquo; Gallery.` : ""}</div></div>`;
     $("cpName").oninput = (e) => { P.name = e.target.value; };
-    $("cpTags").oninput = (e) => { P.tags = e.target.value; };
+    $("cpTags").oninput = (e) => { P.tags = e.target.value; const pr = side.querySelector(".cr-rfoot .cr-prompt"); if (pr) pr.textContent = P.tags || "the Tags above"; };
     if ($("cpReplace")) $("cpReplace").onchange = (e) => { P.replace = e.target.checked; };
     $("cpSave").onclick = save;
   }
@@ -178,7 +179,7 @@
   }
 
   // ------------------------------------------------------------------ center
-  const seedRow = () => `<div class="row"><span>Seed</span><span><input type="number" id="cpSeed" value="${P.seed}" min="0" style="width:90px">
+  const seedRow = () => `<div class="row"><span>Seed</span><span><input class="num" inputmode="decimal" id="cpSeed" value="${P.seed}" min="0" style="width:90px">
     <button class="mini" id="cpDice" title="Random seed">&#x1F3B2;</button></span></div>`;
   async function render() {
     const main = $("cnMain"); if (!main) return;

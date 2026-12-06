@@ -327,29 +327,43 @@ nodes:
       other: long legs
     source: claude
   source: claude
-- id: somatotype
-  label: Somatotype
+- id: frame
+  label: Frame
   pick: one
   children:
-  - id: ectomorph
-    label: Ectomorph
-    tags: skinny
-    tags_by_gender:
-      male: skinny
-      female: skinny, narrow waist, long legs
-      other: skinny
+  - id: petite
+    label: Petite
+    tags: petite
+    genders:
+    - female
+    - other
     source: claude
-  - id: mesomorph
-    label: Mesomorph
-    tags: (toned:0.6), broad shoulders
-    tags_by_gender:
-      male: toned male, broad shoulders
-      female: (toned:0.6)
-      other: (toned:0.6), broad shoulders
+  - id: long_limbed
+    label: Long-limbed
+    tags: long legs
     source: claude
-  - id: endomorph
-    label: Endomorph
-    tags: plump, wide hips, thick thighs
+  - id: broad
+    label: Broad
+    tags: broad shoulders
+    tags_by_gender:
+      male: broad shoulders, narrow waist
+      female: broad shoulders
+      other: broad shoulders
+    source: claude
+  - id: hourglass
+    label: Hourglass
+    tags: narrow waist, wide hips
+    genders:
+    - female
+    - other
+    source: claude
+  - id: pear
+    label: Pear
+    tags: wide hips
+    source: claude
+  - id: stocky
+    label: Stocky
+    tags: stocky, broad shoulders, short legs
     source: claude
   source: claude
 - id: composition
@@ -363,18 +377,10 @@ nodes:
   - id: slim
     label: Slim
     tags: (skinny:0.6)
-    tags_by_gender:
-      male: (skinny:0.6)
-      female: narrow waist
-      other: (skinny:0.6)
     source: claude
   - id: slender
     label: Slender
     tags: (skinny:0.8)
-    tags_by_gender:
-      male: (skinny:0.8)
-      female: narrow waist, long legs
-      other: (skinny:0.8)
     source: claude
   - id: fit
     label: Fit
@@ -413,7 +419,7 @@ nodes:
     source: claude
   - id: curvy
     label: Curvy
-    tags: curvy, wide hips, thick thighs
+    tags: curvy, thick thighs
     source: claude
   - id: plump
     label: Plump
@@ -4116,6 +4122,7 @@ nodes:
     source: danbooru
   source: danbooru
 aliases:
+  ectomorph: long_limbed
   mature_male: mature
   mature_female: mature
   old_male: old
@@ -4127,12 +4134,12 @@ aliases:
   very_tall_male: very_tall
   tall_other: tall
   very_tall_other: very_tall
-  ectomorph_male: ectomorph
-  ectomorph_female: ectomorph
-  mesomorph_male: mesomorph
-  mesomorph_female: mesomorph
-  ectomorph_other: ectomorph
-  mesomorph_other: mesomorph
+  ectomorph_male: long_limbed
+  ectomorph_female: long_limbed
+  mesomorph_male: broad
+  mesomorph_female: broad
+  ectomorph_other: long_limbed
+  mesomorph_other: broad
   slim_male: slim
   slim_female: slim
   slender_male: slender
@@ -4156,3 +4163,6 @@ aliases:
   chest_male: chest
   flat_2: flat
   tan_3: tan_2
+  mesomorph: broad
+  endomorph: pear
+  somatotype: frame

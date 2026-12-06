@@ -6,9 +6,18 @@ ensure_bank()  creates the user's data folder (<ComfyUI>/user/comic_bank) and in
 status()       what is missing: node packs, models (requirements.py), plus where things are.
 download(id)   fetches one listed model into ComfyUI/models/ or the ControlNet Aux pack's ckpts/ (only URLs from
                requirements.MODELS; .part file, then renamed). Runs in the server; progress in DOWNLOADS.
+install_pack(id) git clones one listed node pack into custom_nodes/ and pip installs its requirements.txt with the
+               installed torch / numpy / transformers pinned (only packs from requirements.NODE_PACKS; one at a
+               time). State in INSTALLS; ComfyUI needs a restart afterwards.
 """
+import asyncio
+import importlib.metadata
+import importlib.util
 import os
 import shutil
+import subprocess
+import sys
+import tempfile
 import time
 
 import yaml
@@ -33,6 +42,10 @@ EMPTY_DIRS = ["characters", "locations", "items", "assets", "projects", "styles"
               "poses/1_person", "poses/2_people", "poses/3_people", "poses/group"]
 INPUT_DIRS = {"comic_poses": True, "comic_locations": False, "comic_refs": False}   # True = seeded
 DOWNLOADS = {}          # id -> {"state": running|done|error, "got": bytes, "total": bytes, "msg": str}
+INSTALLS = {}           # node pack id -> {"state": queued|running|done|error, "msg": str}
+# a pack's requirements must not swap these for other builds (a CPU torch, numpy 1.x...): kept at the installed version
+PINNED = ["torch", "torchvision", "torchaudio", "numpy", "transformers"]
+_install_lock = asyncio.Lock()
 
 
 def _copy_missing(src, dst):
@@ -203,7 +216,7 @@ def status(loaded_node_types):
     miss_req = [r for r in rows if not r["present"] and r["need"] == "required"]
     packs = REQ.missing_node_packs(loaded_node_types)
     return {"ok": not packs and not miss_req, "bank": BANK_ROOT, "comfy": COMFY, "models_dir": _models_dir(),
-            "node_packs": REQ.NODE_PACKS, "missing_node_packs": packs, "models": rows,
+            "node_packs": REQ.NODE_PACKS, "missing_node_packs": packs, "installs": INSTALLS, "models": rows,
             "missing_required_gb": round(sum(r["gb"] or 0 for r in miss_req if r["url"]), 2)}
 
 
@@ -235,7 +248,12 @@ async def download(model_id):
                 part = path + ".part"
                 got = 0
                 async with s.get(url, allow_redirects=True) as r:
+                    # a site that wants a login answers 401/403, or a login page that must not be saved as the model
+                    if r.status in (401, 403):
+                        raise IOError(f"{r.url.host} wants a login for this file (HTTP {r.status})")
                     r.raise_for_status()
+                    if r.content_type == "text/html" or (r.content_type == "application/json" and not path.endswith(".json")):
+                        raise IOError(f"{r.url.host} sent a web page instead of the file (it probably wants a login)")
                     size = int(r.headers.get("Content-Length") or 0)
                     if len(parts) == 1 and size:
                         st["total"] = size
@@ -257,3 +275,63 @@ async def download(model_id):
                 os.remove(part)
             except OSError:
                 pass
+
+
+def _custom_nodes_dir():
+    try:
+        import folder_paths
+        return folder_paths.get_folder_paths("custom_nodes")[0]
+    except Exception:
+        return os.path.join(COMFY, "custom_nodes")
+
+
+def _run(cmd, cwd=None):
+    """Run a command; raise with the end of its output when it fails."""
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-400:] or f"exit code {r.returncode}")
+
+
+def _install_pack(p):
+    st = INSTALLS[p["id"]]
+    dst = os.path.join(_custom_nodes_dir(), p["url"].rstrip("/").rsplit("/", 1)[1])
+    if not os.path.isdir(dst):                     # a folder already there (earlier try, no restart yet) is reused
+        if not shutil.which("git"):
+            raise RuntimeError("git is not installed: install it (git-scm.com) or use ComfyUI Manager")
+        st["msg"] = "downloading the pack (git clone)"
+        _run(["git", "clone", "--depth", "1", p["url"], dst])
+    req = os.path.join(dst, "requirements.txt")
+    if os.path.isfile(req):
+        st["msg"] = "installing its Python packages"
+        pins = []
+        for name in PINNED:
+            try:
+                pins.append(f"{name}=={importlib.metadata.version(name)}")
+            except importlib.metadata.PackageNotFoundError:
+                pass
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write("\n".join(pins) + "\n")
+        try:
+            pip = ([sys.executable, "-m", "uv", "pip", "install", "--python", sys.executable]
+                   if importlib.util.find_spec("uv") else [sys.executable, "-m", "pip", "install"])
+            _run(pip + ["-r", req, "-c", f.name], cwd=dst)
+        finally:
+            os.remove(f.name)
+    st.update(state="done", msg="installed: restart ComfyUI to load it")
+
+
+async def install_pack(pack_id):
+    """Install one node pack from requirements.NODE_PACKS (never an arbitrary URL). The pack's install.py is not run:
+    it only downloads models, which the setup check offers itself."""
+    p = next((x for x in REQ.NODE_PACKS if x["id"] == pack_id), None)
+    if not p:
+        raise ValueError("unknown node pack")
+    if INSTALLS.get(pack_id, {}).get("state") in ("queued", "running", "done"):
+        return
+    st = INSTALLS[pack_id] = {"state": "queued", "msg": "waiting for the other install"}
+    async with _install_lock:                      # two pip runs at once would fight over the same environment
+        st.update(state="running", msg="starting")
+        try:
+            await asyncio.to_thread(_install_pack, p)
+        except Exception as e:
+            st.update(state="error", msg=str(e))

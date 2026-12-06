@@ -71,23 +71,23 @@
     const [w, h, what] = kind === "location" ? [S.W, S.H, ""] : RENDER[kind] || [S.W, S.H, ""];
     const mm = (px) => (px / S.dpi * 25.4).toFixed(0);
     const canvas = kind === "location"
-      ? `<div class="cn-sizegrid"><label title="Picture width in pixels (multiple of 8)">W<input type="number" id="sbW" value="${w}" step="8" min="256" max="4096"></label>
-         <span class="x">x</span><label title="Picture height in pixels (multiple of 8)">H<input type="number" id="sbH" value="${h}" step="8" min="256" max="4096"></label><span class="u">px</span></div>`
+      ? `<div class="cn-sizegrid"><label title="Picture width in pixels (multiple of 8)">W<input class="num" inputmode="decimal" id="sbW" value="${w}" step="8" min="256" max="4096"></label>
+         <span class="x">x</span><label title="Picture height in pixels (multiple of 8)">H<input class="num" inputmode="decimal" id="sbH" value="${h}" step="8" min="256" max="4096"></label><span class="u">px</span></div>`
       : `<div class="cn-sizerow"><span>Render</span><b>${w} x ${h} px</b><i>${what}</i></div>`;
     let scale = "";
     if (kind === "location") scale = `<div class="cn-sizerow" title="The scale is measured with a person of this height; character heights are compared to it"><span>Scale</span><b>${REF.toFixed(2)} m person</b></div>
       <div class="cn-sizerow" title="Eye level of the camera; detected from the picture once it is rendered"><span>Horizon</span><b>after render</b></div>`;
     else if (kind === "character") { const hm = o.hm || REF;
-      scale = `<div class="cn-sizerow"><span>Height</span><input type="number" id="sbHm" step="0.01" min="0.5" max="3" value="${hm.toFixed(2)}"> m</div>
+      scale = `<div class="cn-sizerow"><span>Height</span><input class="num" inputmode="decimal" id="sbHm" step="0.01" min="0.5" max="3" value="${hm.toFixed(2)}"> m</div>
       <div class="cn-sizerow" title="Panel mode sizes characters against a ${REF.toFixed(2)} m reference person"><span>Scale</span><b>${Math.round(hm / REF * 100)}%</b><i>of the ${REF.toFixed(2)} m reference</i></div>`; }
     else if (kind === "creature") { const sm = o.sm;
-      scale = `<div class="cn-sizerow"><span>Size</span><input type="number" id="sbSm" step="0.05" min="0.02" max="50" value="${sm || ""}" placeholder="e.g. 0.5"> m</div>
+      scale = `<div class="cn-sizerow"><span>Size</span><input class="num" inputmode="decimal" id="sbSm" step="0.05" min="0.02" max="50" value="${sm || ""}" placeholder="e.g. 0.5"> m</div>
       <div class="cn-sizerow" title="Real height / length, kept with the creature for sizing it next to characters"><span>Scale</span><b>${sm ? Math.round(sm / REF * 100) + "%" : "-"}</b><i>of a ${REF.toFixed(2)} m person</i></div>`; }
     else if (kind === "item") { const cm = o.cm;
-      scale = `<div class="cn-sizerow"><span>Length</span><input type="number" id="sbCm" step="1" min="1" max="2000" value="${cm || ""}" placeholder="e.g. 100"> cm</div>
+      scale = `<div class="cn-sizerow"><span>Length</span><input class="num" inputmode="decimal" id="sbCm" step="1" min="1" max="2000" value="${cm || ""}" placeholder="e.g. 100"> cm</div>
       <div class="cn-sizerow" title="Real size, kept with the item for sizing it next to characters"><span>Scale</span><b>${cm ? Math.round(cm / (REF * 100) * 100) + "%" : "-"}</b><i>of a ${REF.toFixed(2)} m person</i></div>`; }
     return `<div class="cn-sidebox cn-sizebox"><h4>Canvas &amp; scale</h4>${canvas}
-      <div class="cn-sizerow" title="How big the picture prints at this resolution"><span>Print</span><input type="number" id="sbDpi" value="${S.dpi}"> DPI
+      <div class="cn-sizerow" title="How big the picture prints at this resolution"><span>Print</span><input class="num" inputmode="decimal" id="sbDpi" value="${S.dpi}"> DPI
         <b class="mm">${mm(w)} x ${mm(h)} mm</b></div>${scale}</div>`;
   }
   function bindSizeBox(kind, o = {}) {
