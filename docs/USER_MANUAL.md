@@ -112,10 +112,11 @@ top-right) shows progress.
   project stays saved on disk. With no project open, Panel and Page mode show an empty workspace with **New project**
   and **Recent projects** (the 12 most recently changed, with their panel count); click one to open it. A reload keeps
   the workspace empty until you open a project. Assets mode works as usual without a project.
-- **Tools** (left strip): Move (V), Place character (P), Pan (H), Brush (B; E toggles the eraser), Crowd (C), and in
-  Page mode the Bubble tool (T).
+- **Tools** (left strip): Move (V), Place character (P), Pan (H), Brush (B; E toggles the eraser), Crowd (C), then
+  after a line the **Area** tool (A; prompt areas, with its sub-tools Brush, Rectangle and Shape shown under it while
+  it's on), and in Page mode the Bubble tool (T).
 - **Panels list** (left, Panel mode) / **Pages list** (Page mode): thumbnails; drag to reorder; pencil = rename,
-  copy = duplicate, × = delete. **+ New panel** / **+ New page**. Toggle the list with **L**.
+  copy = duplicate, × = delete. **+ Panel** (same location) / **+ Empty** (no location, see Panels in section 7) / **+ New page**. Toggle the list with **L**.
 - **Characters list** (Place tool, Panel mode): the characters, creatures and Crowd to place. It opens as a second
   sidebar on the left when you pick the Place tool (P) and hides with the other tools. Click the Place tool again, or
   the list's ×, to hide it while placing; **P** shows it again. The **float** button in its header turns it into a
@@ -193,6 +194,7 @@ Zoom in (**+**), Zoom out (**−**), Fit to window (**F**), Minimap (**M**), Res
 | C | Crowd tool (drag an area on the floor) |
 | B / E | Brush / toggle eraser (for "Fix an area") |
 | [ and ] | brush smaller / bigger (also the floor brush) |
+| A | Area tool (prompt areas: Brush / Rectangle / Shape) |
 | T | Bubble tool (Page mode) |
 | Space (hold) | pan while held; mouse wheel = zoom |
 | F / M / L | fit / minimap / panels list |
@@ -438,6 +440,22 @@ creatures use the same scale. See 11.4–11.5 for high and low camera angles.
 A project has any number of panels (left list). Each panel has its own location, view, lighting, characters,
 framing and settings. **Duplicate panel** copies everything (handy for the next moment of the same scene).
 
+**Empty panels** (**+ Empty**): a panel without a location, for blocking out a panel before you pick a place, plain or
+abstract backgrounds, or a size of your own. Select its plate layer:
+- **Size** (width x height, 256 to 2048 px, rounded to multiples of 8) or a **Preset** (square, portrait, 2:3, 3:2,
+  16:9, 9:16, wide and tall strips), and a **Color**. **Apply size and color** gives a plain picture at that size;
+  characters, crowds and prompt areas keep their place relative to the panel.
+- A plain panel has a level camera (1.6 m) with the horizon in the middle and the floor below it, so characters
+  still get smaller with distance. Drag the horizon and set the camera height as on any location (section 11).
+- **Background**: describe the place ("a quiet park at sunset, benches, cherry trees") and **Render background**
+  (about 30 s, in the app's style; **New seed** for another take). The picture becomes this panel's location: the
+  horizon comes from its perspective, and the floor, depth, walls and objects are found like on any location (sit
+  spots included). **Render again** or **Plain again** replace it. Prompt areas work on it too.
+- To use a bank location instead, pick it in the Location menu. Each empty panel has its own location, stored in
+  `bank/locations/<project>_ep_<panel>/` and listed as "Empty panel (this panel)"; duplicating the panel copies it.
+- Limits: a new size or color drops the background (render it again); deleting the panel leaves its location folder
+  on disk.
+
 ### Layers
 The **Layers** list shows the plate (background, locked), characters, pairs, creatures, crowds and finished panels.
 - Eye icon = visible / hidden; lock icon = locked.
@@ -447,12 +465,41 @@ The **Layers** list shows the plate (background, locked), characters, pairs, cre
 - **Render** per layer (the cube-with-arrow icon on each row); **Render all new/changed** renders every layer that is new or whose settings changed since
   its last render (a badge "changed since render" marks them).
 - Click a layer (or the figure on the canvas) to select it; its settings appear in **Properties**.
-- **Toolbar** above the list: **+ New** adds an empty, transparent layer (it shows nothing yet; prompt areas will be
-  drawn on it later); **Duplicate** copies the selected layer(s) next to the originals (characters, people, crowds,
+- **Toolbar** above the list: **+ New** adds an empty, transparent layer (for prompt areas, below); **Duplicate** copies the selected layer(s) next to the originals (characters, people, crowds,
   empty layers and groups; a duplicated whole crowd needs a new render); **Delete** removes them (also the Delete key).
 - **Several layers at once**: **Ctrl+click** (Cmd on Mac) adds or removes a layer, in the list or on the canvas;
   **Shift+click** in the list selects everything between. Properties then lists them with **Group**, **Duplicate**
   and **Delete**; drag any of them on the canvas to move them together. A plain click goes back to one layer.
+- **Prompt areas** (on an empty layer): add things to the location for this panel only, e.g. "a potted plant" in a
+  corner or "a framed poster" on a wall. The quickest way is the **Area** tool (**A**) in the tools strip: pick its
+  sub-tool (Brush, the default, Rectangle or Shape) and draw. It draws on the selected empty layer, else on the one it
+  used last, else it makes a new one. Brush strokes go into the same area until you click Brush again. Or select an
+  empty layer and use the tool buttons in its properties:
+  - **Rectangle**: drag a box.
+  - **Shape**: click point by point (click the first point, double-click or press Enter to close), or hold the button
+    and trace the outline. Useful for walls seen in perspective. Esc cancels.
+  - **Brush**: paint the area freehand; hold Alt (or tick Erase) to erase; [ and ] change the size. Click Brush again
+    when done. **Paint** on a brush area adds to it later.
+  Click an area on the canvas to select it. Rectangles and shapes have movable points: drag a point to reshape,
+  double-click an edge to add a point, right-click (or Alt+click) a point to remove it, drag inside to move the whole
+  area. Delete removes the selected area (press it again to delete the layer).
+  Each area has **Add something** (new things appear; the area is repainted almost completely) or **Change what's
+  there** (keeps the layout and changes the look, e.g. "the door is painted red"), a **seed** (**New seed** gives
+  another take), an optional **LoRA** (a trained item, place or style LoRA, with its strength; put its trigger word in
+  the prompt), an **on** switch and ✕ to delete it. Areas keep people out unless the prompt asks for them ("a man
+  reading", "two girls"): the model otherwise likes to put someone in any empty spot.
+  **Apply areas** paints them one after the other (about 15 s each) into the panel's own copy of the location. The
+  canvas and **Make Panel** then use that copy; the location itself never changes, so other panels keep the plain one.
+  Change an area and the note says **Areas changed**: Apply repaints from that area on (the ones before it are
+  reused). Areas of every visible empty layer are painted, in layer order; hide a layer to leave its areas out.
+  **Added things hide characters:** after painting, the app finds what each Add area actually drew (its outline, not
+  the whole area) and stands it on the floor at its lowest point, like the objects found in the location. A character
+  standing behind an added plant is hidden by it, on the canvas and in Make Panel; an added bench, chair or sofa
+  gets sit spots. They appear in the plate's object list (tick off one so it hides nobody). Things above the horizon
+  (on a wall) hide nobody.
+  Limits: what you add fills the area you draw (draw it the size the thing should be, and make the box the thing's
+  shape: a narrow tall box made "a tall potted plant" a tall white pot); an added thing hides as one flat piece at its
+  base distance; a new location view or lighting needs Apply again.
 - The order of the list can't be changed by hand: it follows the drawing order (location, crowds, characters by
   distance, panels).
 - **Groups**: every character, pair, creature and crowd has a **Group** row at the top of its properties: pick a group
@@ -724,11 +771,14 @@ any time: older ones stay in the layer list. Unrendered placeholders are skipped
 Select a **panel** layer.
 
 ### 13.1 Fix an area (inpaint)
-1. Brush tool (**B**): paint over the area to redo; **E** or Alt = eraser; **[ ]** = brush size.
+1. Brush tool (**B**): paint over the area to redo; **E** or Alt = eraser; **[ ]** = brush size. Or **Rectangle** /
+   **Shape** (buttons in the panel's properties): drag a box, or click points / trace an outline; each adds to the
+   area.
 2. **Describe** what should be there (e.g. *black hair, plain wall behind*).
 3. **Character**: pick the character when repainting part of them (hand, hair, face) so their LoRA is used; leave
    "none" for background and edges (a character's prompt there would draw a new tiny person).
-4. **Strength** (0.3–1), then **Inpaint**. The result is a new panel version.
+4. Optional **LoRA** (an item, place or style LoRA; its trigger word goes in Describe) and its strength.
+5. **Strength** (0.3–1), then **Inpaint**. The result is a new panel version.
 
 ### 13.2 Black & white (manga)
 **Make B&W version** (a few seconds, no AI): ink lines, solid blacks and tones. Settings:

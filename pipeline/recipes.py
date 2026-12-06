@@ -360,7 +360,7 @@ def _detail_prompt(b, l):
 
 
 def make_panel(location, layers, view=None, lighting=None, seed=1, integrate_denoise=0.4, finish=True,
-               prefix="comic_studio/panels/panel", crop=None, compose=None, bw=None, hands=True):
+               prefix="comic_studio/panels/panel", crop=None, compose=None, bw=None, hands=True, plate=None):
     """Compose rendered character layers on the location plate (defringe + contact/ambient shadows), repaint a band
     along the outlines and under the feet against the plate (integrate), then 2x + each face with its own LoRA.
     layers: back-to-front list of {subfolder, filename, x, y (feet, plate px), h (silhouette px), flip, character,
@@ -374,9 +374,10 @@ def make_panel(location, layers, view=None, lighting=None, seed=1, integrate_den
     L = b.assemble_location(location, view, lighting)
     import objects as OB                             # hide people behind the location's objects (when found)
     ldir = os.path.join(BANK_ROOT, "locations", location)
+    aocc = area_occ(plate) if plate else None        # prompt areas: the painted copy's objects (added things hide too)
     for l in layers:
         if l.get("occlude", True) and "occ" not in l:
-            o = OB.occ_spec(ldir, L["view"], l.get("y", 0), l.get("figures") if l.get("full") else None)
+            o = OB.occ_spec(ldir, L["view"], l.get("y", 0), l.get("figures") if l.get("full") else None, area=aocc)
             if o:
                 if l.get("seat_n"):                    # a sitter's own seat never covers them
                     o["hide"] = list(o.get("hide", [])) + [int(l["seat_n"])]
@@ -510,10 +511,100 @@ def make_panel(location, layers, view=None, lighting=None, seed=1, integrate_den
         img = ["bw", 0]
     G["out"] = {"class_type": "SaveImage", "inputs": {"images": img, "filename_prefix": prefix}}
     G["raw"] = {"class_type": "SaveImage", "inputs": {"images": raw, "filename_prefix": prefix + "_composed"}}
+    if plate:                                        # this panel's painted copy of the plate (prompt areas)
+        _use_plate(G, plate)
     return {"prompt": route_assets(G), "output_node": "out"}
 
 
+def _use_plate(G, plate):
+    """Every use of the location node's plate (output 3) -> a painted copy in output/comic_studio/areas."""
+    sub = plate["subfolder"].replace("\\", "/")
+    if not sub.startswith("comic_studio/areas"):
+        raise ValueError("the painted plate must be in output/comic_studio/areas")
+    G["lpl"] = {"class_type": "LoadImageOutput", "inputs": {"image": f"{sub}/{plate['filename']} [output]"}}
+    for n in G.values():
+        for k, v in n.get("inputs", {}).items():
+            if v == ["loc", 3]:
+                n["inputs"][k] = ["lpl", 0]
+
+
+def area_mask(W, H, box=None, points=None, mask=None):
+    """A prompt area as a W x H grayscale PIL mask: brush mask (data URL; white or alpha), shape points or box."""
+    import base64, io
+    from PIL import Image as _I, ImageDraw as _D, ImageFilter as _F
+    if mask:
+        raw = _I.open(io.BytesIO(base64.b64decode(mask.split(",", 1)[-1])))
+        return (raw.getchannel("A") if "A" in raw.getbands() else raw.convert("L")).resize((W, H), _I.BILINEAR)
+    if points:
+        pts = [(max(0.0, min(W, float(x))), max(0.0, min(H, float(y)))) for x, y in points]
+        if len(pts) < 3:
+            raise ValueError("a shape needs at least 3 points")
+    elif box:
+        x0, y0, x1, y1 = [float(v) for v in box]
+        pts = [(max(0.0, min(W, x)), max(0.0, min(H, y))) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    else:
+        raise ValueError("no area given")
+    m = _I.new("L", (W, H), 0)
+    _D.Draw(m).polygon(pts, fill=255)
+    return m.filter(_F.GaussianBlur(2))                   # soft edge: the repaint blends in
+
+
+def area_occ(plate):
+    """The objects of a panel's painted copy (made by POST /comic/api/area_objects next to it), or None."""
+    import json as _j
+    import folder_paths as _fp
+    sub = plate["subfolder"].replace("\\", "/")
+    p = os.path.join(_fp.get_output_directory(), *sub.split("/"), os.path.splitext(plate["filename"])[0] + "_objects.json")
+    if not os.path.isfile(p):
+        return None
+    d = _j.load(open(p, encoding="utf-8"))
+    d["map"] = p[:-5] + ".png"
+    return d
+
+
+def area_paint(location, view=None, lighting=None, image=None, box=None, points=None, mask=None, prompt="", mode="add", seed=1,
+               lora=None, lora_weight=0.8):
+    """Prompt areas (BACKLOG 35/49): paint one area of a panel's own copy of the location plate. image = the previous
+    step's result ({subfolder, filename} in output/comic_studio/areas) or None to start from the clean plate. The area:
+    points = [[x, y], ...] (a shape, plate pixels), mask = data URL PNG painted with the brush (white or alpha = area,
+    any size, stretched to the plate) or box = [x0, y0, x1, y1]. mode "add" (new things, repaint 0.95) or "change"
+    (what's there, 0.75). The location itself is never changed. Tested 2026-12-06: 0.75 doesn't add new objects,
+    0.95 does, ~16 s each."""
+    import base64, io, shutil
+    import folder_paths as _fp
+    from PIL import Image as _I, ImageDraw as _D, ImageFilter as _F
+    b = Bank(BANK_ROOT)
+    L = b.assemble_location(location, view, lighting)
+    if not L["plate"]:
+        raise ValueError("this location view has no picture to paint on")
+    d = os.path.join(_fp.get_output_directory(), "comic_studio", "areas")
+    os.makedirs(d, exist_ok=True)
+    if not image:
+        name = f"{location}_{L['view']}_{L['lighting']}.png"
+        dst = os.path.join(d, name)
+        if not os.path.isfile(dst) or os.path.getmtime(dst) < os.path.getmtime(L["plate"]):
+            shutil.copy2(L["plate"], dst)
+        image = {"subfolder": "comic_studio/areas", "filename": name}
+    W, H = _I.open(os.path.join(_fp.get_output_directory(), image["subfolder"], image["filename"])).size
+    m = area_mask(W, H, box=box, points=points, mask=mask)
+    bb = m.point(lambda v: 255 if v > 127 else 0).getbbox()
+    if not bb or bb[2] - bb[0] < 8 or bb[3] - bb[1] < 8:
+        raise ValueError("the area is too small")
+    buf = io.BytesIO(); m.save(buf, "PNG")
+    neg = ""
+    if not _PEOPLE.search(prompt or ""):              # the anime checkpoint likes to add a person to any empty spot
+        prompt, neg = f"{prompt}, no humans", "1girl, 1boy, person, people, human, character, face"
+    return inpaint(image, "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), prompt,
+                   location=location, denoise=0.95 if mode == "add" else 0.75, seed=seed, negative=neg,
+                   prefix="comic_studio/areas/area", loras=[{"file": lora, "weight": lora_weight}] if lora else None)
+
+
+_PEOPLE = _re.compile(r"\b(\d*(girl|boy)s?|man|men|woman|women|person|people|child|children|kid|kids|crowd|human|"
+                     r"someone|guy|lady|figure|character|customer|clerk|waiter|waitress|student|teacher)\b", _re.I)
+
+
 RECIPES["make_panel"] = make_panel
+RECIPES["area_paint"] = area_paint
 
 
 def _bw_args(bw):
@@ -795,8 +886,8 @@ def turn_layer(subfolder, filename, az=0, el=0, dist="wide", seed=1, steps=4, st
 RECIPES["turn_layer"] = turn_layer
 
 
-def inpaint(image, mask_png, prompt, character=None, outfit=None, colors="", location=None, denoise=0.6, seed=1,
-            prefix="comic_studio/panels/panel"):
+def inpaint(image, mask_png, prompt, character=None, outfit=None, colors="", location=None, denoise=0.6, seed=1, negative="",
+            prefix="comic_studio/panels/panel", loras=None):
     """Re-render only the painted area of a panel: crop around the mask (plus context) at ~1 MP, masked SDXL repaint
     with differential diffusion (soft edges), optionally with a character's LoRA + prompt, then stitch back.
     image: {subfolder, filename} in output/comic_studio; mask_png: data URL or base64 PNG (white = repaint)."""
@@ -843,7 +934,14 @@ def inpaint(image, mask_png, prompt, character=None, outfit=None, colors="", loc
         pos_text, neg_text = ["ch", 0], ["ch", 1]
     else:
         pos_text = ", ".join(t for t in (p["quality_pos"], prompt) if t)     # no scene tags: they paint a mini scene
-        neg_text = p["quality_neg"]
+        neg_text = ", ".join(t for t in (p["quality_neg"], negative) if t)
+    for i, lo in enumerate(loras or []):                 # extra LoRAs (a prompt area's own: item, place or style)
+        if not lo.get("file"):
+            continue
+        w = max(-2.0, min(2.0, float(lo.get("weight", 0.8))))
+        G[f"xl{i}"] = {"class_type": "LoraLoader", "inputs": {"model": model, "clip": clip, "strength_model": w, "strength_clip": w,
+                       "lora_name": str(lo["file"]).replace("/", os.sep)}}
+        model, clip = [f"xl{i}", 0], [f"xl{i}", 1]
     G.update({
         "cl": {"class_type": "CLIPSetLastLayer", "inputs": {"clip": clip, "stop_at_clip_layer": ["set", 7]}},
         "po": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["cl", 0], "text": pos_text}},
@@ -1730,6 +1828,41 @@ def view_picture(location, image, view=None, lighting=None, restyle=True, seed=1
 
 
 RECIPES["view_picture"] = view_picture
+
+
+def panel_background(location, prompt="", seed=1):
+    """Empty panels (BACKLOG 37): a background from a prompt at the panel's size, in the app's style (Illustrious,
+    ~30 s). Big panels render at ~1 MP and are scaled up. Saved to output/comic_studio/views/ (then
+    POST /comic/api/empty_location/<id>/background makes it the panel's location picture)."""
+    from PIL import Image as _I
+    from creator import route_assets
+    b = Bank(BANK_ROOT)
+    L = b.assemble_location(location)
+    W, H = _I.open(L["plate"]).size if L["plate"] else (896, 1152)
+    k = min(1.0, (1.15e6 / (W * H)) ** 0.5)
+    w, h = max(512, int(W * k) // 64 * 64), max(512, int(H * k) // 64 * 64)
+    p = b.project["prompt"]
+    G = {
+        "set": {"class_type": "ComicPanelSettings", "inputs": {"aspect": "portrait"}},
+        "ck": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ["set", 0]}},
+        "cl": {"class_type": "CLIPSetLastLayer", "inputs": {"clip": ["ck", 1], "stop_at_clip_layer": ["set", 7]}},
+        "po": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["cl", 0], "text":
+               f"{p['quality_pos']}, {prompt}, scenery, no humans, detailed background"}},
+        "ne": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["cl", 0], "text":
+               f"{p['quality_neg']}, 1girl, 1boy, people, person, crowd, text, watermark"}},
+        "el": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+        "ks": {"class_type": "KSampler", "inputs": {"model": ["ck", 0], "positive": ["po", 0], "negative": ["ne", 0],
+               "latent_image": ["el", 0], "seed": int(seed), "steps": ["set", 3], "cfg": ["set", 4],
+               "sampler_name": ["set", 5], "scheduler": ["set", 6], "denoise": 1.0}},
+        "de": {"class_type": "VAEDecode", "inputs": {"samples": ["ks", 0], "vae": ["ck", 2]}},
+        "sc": {"class_type": "ImageScale", "inputs": {"image": ["de", 0], "upscale_method": "lanczos", "width": W,
+               "height": H, "crop": "center"}},
+        "out": {"class_type": "SaveImage", "inputs": {"images": ["sc", 0], "filename_prefix": f"comic_studio/views/{location}_bg"}},
+    }
+    return {"prompt": route_assets(G), "output_node": "out"}
+
+
+RECIPES["panel_background"] = panel_background
 RECIPES["location_variant"] = location_variant
 
 

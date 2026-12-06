@@ -1,7 +1,7 @@
 [project]
 name = "comic-studio"
 description = "Comic Studio: a comic/manga panel app inside ComfyUI (open /comic on your server). Character, location and pose bank, consistent characters on real floors with walls and furniture, Qwen edits, new camera angles, page layout, B&W screentone and LoRA training."
-version = "0.1.3"
+version = "0.1.4"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = ["pyyaml", "scipy", "opencv-python"]

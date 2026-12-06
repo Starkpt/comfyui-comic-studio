@@ -11,15 +11,16 @@ ComfyUI's menu. &nbsp;·&nbsp; [User manual](docs/USER_MANUAL.md) &nbsp;·&nbsp;
 
 Free and open source (GPL-3.0). Early release.
 
-### What's new in 0.1.3
-- **Camera gizmo:** orbit a small figure to pick a character's direction (8 directions, including back views) and
-  camera height; **Turn this render** moves the camera around a finished render while keeping it (optional LoRA).
-- **360° panorama locations:** render a whole room once, look around it and cut as many views as you like; every view
-  shows the same place, with an exact horizon and camera (two optional models).
-- **Layers:** groups, crowds split into individual people, multi-select (Ctrl / Shift+click), Duplicate, empty layers.
-- **Outfits** composed piece by piece with a color per piece; **sit spots** on recognised furniture.
-- **Render queue** with progress and time estimates; **version management** (pin, delete, clean unused renders).
-- Credit mark on pages (switchable), addresses per mode, many fixes.
+### What's new in 0.1.4
+- **Prompt areas:** draw an area on the location (brush, rectangle or a shape with movable points) and say what goes
+  there ("a potted plant", "a framed poster"). It's painted into the panel's own copy of the location, and what you
+  add hides characters standing behind it like real furniture. Optional LoRA per area. New **Area** tool (A).
+- **Empty panels:** a panel without a location, at any size (presets from square to wide strips), plain or with a
+  background rendered from a prompt; floor, depth, walls and objects are then found like on any location.
+- **Fix an area** on a finished panel: rectangle and shape tools besides the brush, and an optional LoRA.
+
+Earlier (0.1.3): camera gizmo and Turn, 360° panorama locations, layer multi-select and Duplicate, outfits piece by
+piece, sit spots, render queue.
 
 ---
 
@@ -40,6 +41,9 @@ Free and open source (GPL-3.0). Early release.
   in the finished panel. **Sit spots** seat a character on a recognised chair or sofa.
 - **Make Panel** composes everything, blends the edges, adds contact shadows, upscales 2× and re-details faces and
   hands with each character's own LoRA, so background characters get the same detail as the foreground.
+- **Prompt areas:** draw areas on the location (brush, rectangle or shape) with their own prompt and optional LoRA;
+  they're painted into this panel's copy only, and added things hide characters behind them.
+- **Empty panels** at any size, plain or with a background rendered from a prompt.
 - **Compose with Qwen** (optional) makes people interact naturally, e.g. "they face each other and shake hands".
 - **Edit by instruction** (Qwen-Image-Edit 2511) changes an outfit, expression, item or pose while keeping identity.
 - **Outfits** from the character's own outfits, or composed piece by piece with a color per piece.
@@ -73,7 +77,7 @@ Free and open source (GPL-3.0). Early release.
 - **360° panorama locations:** render the whole place once (Qwen-Image 2512 + a 360 LoRA, optional), look around it
   in the browser and make views; each view is repainted in the app's style and keeps an exact horizon and camera.
 - **New camera angle** of the same room: depth re-projection plus Qwen fills in the newly visible areas.
-- **Fix an area** (inpaint), **black & white manga** (screentone, flat tones, ink lines), **focus and speed lines**.
+- **Fix an area** (inpaint, by brush, rectangle or shape), **black & white manga** (screentone, flat tones, ink lines), **focus and speed lines**.
 - **Page mode:** page size presets, ready-made layouts, gutters and bleed, reading direction, speech, thought and
   shout bubbles, a black & white page switch, a small switchable credit mark, and PNG export at print DPI.
 
@@ -97,6 +101,7 @@ downloads the models into the right folders. The checkpoint comes from Civitai, 
 |---|---|
 | Character render | ~1 min |
 | Make Panel | 1–2 min (+2.5 min with Compose) |
+| Prompt area / empty-panel background | ~15 s each / ~20 s |
 | Edit by instruction (Qwen) | ~1.5 min |
 | New camera angle | ~2 min |
 | Turn this render (Qwen) | ~1.5 min |
@@ -130,6 +135,8 @@ right away. They come without their LoRAs, so new renders of them vary more in t
   is invented. High and low cameras are approximations. Panorama views can look anywhere but the camera stays at the
   centre of the place, and the repaint can change small or cut-off objects.
 - **Scene model:** one flat floor. No stairs, slopes or multiple levels.
+- **Prompt areas:** what you add fills the area you draw (its size and shape steer the result), and it hides
+  characters as one flat piece at its base distance.
 - **Objects** are recognised from shape and colour (150 everyday kinds); drawn styles can confuse it, and thin parts
   (chair legs, leaves) can hide a little too much or too little. Object recognition is optional (0.9 GB model).
 - **Crowds** use generic looks (no LoRAs) and a light face pass. Creatures get no face pass.
@@ -147,7 +154,6 @@ The [user manual](docs/USER_MANUAL.md) lists the limits of every feature.
   depth parallax and MP4 export. Later, AI in-betweens between two panels and pose-driven character animation.
 - **Light sources:** place a lamp, window, sun, candle or neon light by point and direction, and get matching light
   and shadows.
-- **Prompt areas:** draw regions on an empty layer, each with its own prompt.
 - **Group and scene camera:** turn the camera around a group or the whole scene, the panorama background included.
 - **Model presets:** tested profiles for other checkpoints, LoRAs and ControlNets.
 - **Rendered option tiles** in the character creator, replacing the drawn icons.

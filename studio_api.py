@@ -84,7 +84,7 @@ async def studio_bank(request):
     locs = []
     for lid in b.location_ids():
         L = b.location(lid)
-        locs.append({"id": lid, "name": L.get("name", lid),
+        locs.append({"id": lid, "name": L.get("name", lid), "empty_panel": L.get("source") == "empty_panel",
                      "views": [k for k in (L.get("views") or {}) if k != "default"],
                      "lighting": [k for k in (L.get("lighting") or {}) if k != "default"],
                      "default_view": (L.get("views") or {}).get("default"),
@@ -137,6 +137,13 @@ async def studio_location(request):
         m["plates"] = [lt for lt in (Lx.get("lighting") or {}) if lt != "default" and
                        os.path.isfile(os.path.join(_n.BANK_ROOT, "locations", lid, "refs", f"{a['view']}_{lt}.png"))]
         m["lightings"] = [lt for lt in (Lx.get("lighting") or {}) if lt != "default"]
+    except Exception:
+        pass
+    try:
+        Ly = b.location(lid)
+        if Ly.get("source") == "empty_panel":
+            m["empty_panel"] = {"size": Ly.get("size"), "color": Ly.get("color"), "background": Ly.get("background")}
+        m["plate_v"] = int(os.path.getmtime(a["plate"])) if a["plate"] else 0
     except Exception:
         pass
     m.update({"lighting": a["lighting"], "has_plate": bool(a["plate"]),
@@ -437,6 +444,74 @@ async def studio_location_objects(request):
         return web.json_response({"error": str(e)}, status=400)
 
 
+def _area_objects_job(d):
+    """Prompt areas: the things the "add" areas painted become objects of the panel's copy (pipeline/objects.py
+    area_objects); writes <last step>_objects.png + .json next to the last painted picture."""
+    import importlib, json as _j
+    import numpy as _np
+    import folder_paths
+    import objects as OB
+    OB = importlib.reload(OB)
+    RC = _recipes()
+    b = _n._bank()
+    lid = d["location"]
+    a = b.assemble_location(lid, d.get("view"), d.get("lighting"))
+    ldir = os.path.join(_n.BANK_ROOT, "locations", lid)
+    out = folder_paths.get_output_directory()
+
+    def path(im):
+        sub = os.path.normpath(str(im["subfolder"]).replace("/", os.sep))
+        if sub.split(os.sep)[:2] != ["comic_studio", "areas"]:
+            raise ValueError("area pictures must come from output/comic_studio/areas")
+        return os.path.join(out, sub, os.path.basename(im["filename"]))
+    steps = d.get("steps") or []
+    if not steps:
+        raise ValueError("no painted areas")
+    W, H = Image.open(path(steps[-1]["after"])).size
+    e = OB.cached(ldir, a["view"])
+    if e:
+        fz, base_objs, base_map = e["floor_z"], e["objects"], OB.map_path(ldir, a["view"])
+    else:                                                    # no objects found on the location: the floor from the camera
+        F = _floor()
+        m = F.scale_model(b, lid, a["view"], _n.BANK_ROOT)
+        if m.get("horizon_y") is None:
+            raise ValueError("set the horizon of this view first")
+        cam = m.get("camera") or {}
+        fz = [None if z is None else int(round(z * 100)) for z in OB.floor_z(
+            W, H, float(cam.get("fov_deg") or 50), m["horizon_y"], float(cam.get("height_m") or m.get("camera_auto_m") or 1.6))]
+        base_objs, base_map = [], None
+    todo = []
+    for s in steps:
+        if s.get("mode") != "add":
+            continue
+        mk = RC.area_mask(W, H, points=s.get("points"), mask=s.get("mask"))
+        todo.append({"before": path(s["before"]) if s.get("before") else a["plate"], "after": path(s["after"]),
+                     "mask": (_np.array(mk) > 127).astype(_np.uint8), "prompt": s.get("prompt", "")})
+    start = max([o["n"] for o in base_objs] or [0])
+    objs, rgba = OB.area_objects(base_map, fz, todo, W, H, start)
+    last = path(steps[-1]["after"])
+    stem = os.path.splitext(last)[0] + "_objects"
+    Image.fromarray(rgba, "RGBA").save(stem + ".png")
+    with open(stem + ".json", "w", encoding="utf-8") as f:
+        _j.dump({"floor_z": fz, "objects": objs}, f)
+    sub = os.path.relpath(os.path.dirname(last), out).replace(os.sep, "/")
+    return {"objects": objs, "floor_z": fz, "margin_cm": int(OB.MARGIN_M * 100),
+            "map": {"subfolder": sub, "filename": os.path.basename(stem + ".png"), "type": "output"}}
+
+
+@R.post("/comic/api/area_objects")
+async def studio_area_objects(request):
+    """{location, view, lighting, steps: [{before, after ({subfolder, filename} in output/comic_studio/areas; before
+    null = the plate), points | mask, mode, prompt}]} -> {objects (the added ones), floor_z, map}."""
+    import asyncio
+    d = await request.json()
+    try:
+        r = await asyncio.get_running_loop().run_in_executor(None, _area_objects_job, d)
+        return web.json_response(r)
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
 @R.get("/comic/api/location/{lid}/objects_map")
 async def studio_location_objects_map(request):
     import objects as OB
@@ -476,6 +551,76 @@ async def studio_location_view_lighting(request):
             raise ValueError("this view was not made from a camera move")
         job = {"view": mf["view"], "lighting": d.get("lighting"), **{k: mf.get(k) for k in ("yaw", "pitch", "fwd", "side", "up")}}
         r = await asyncio.get_running_loop().run_in_executor(None, _reproject_job, lid, job)
+        return web.json_response(r)
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
+def _ep():
+    """pipeline/empty_panel.py (BACKLOG 37), reloaded each call with floor.py."""
+    import importlib, sys
+    if PIPELINE not in sys.path:
+        sys.path.insert(0, PIPELINE)
+    _floor()
+    import empty_panel
+    return importlib.reload(empty_panel)
+
+
+@R.post("/comic/api/empty_location")
+async def studio_empty_location(request):
+    """{project, panel, name, size: [w, h], color}: make an empty panel's own location (plain picture)."""
+    d = await request.json()
+    try:
+        EP = _ep()
+        lid = EP.loc_id(str(d["project"]), str(d["panel"]))
+        if d.get("copy_from"):                                   # duplicated panel: its own copy of the location
+            r = EP.copy(_n.BANK_ROOT, str(d["copy_from"]), lid, owner={"project": d["project"], "panel": d["panel"]},
+                        name=str(d.get("name") or "Empty panel"))
+            return web.json_response(r)
+        r = EP.write(_n.BANK_ROOT, lid, name=str(d.get("name") or "Empty panel"), size=d.get("size") or [896, 1152],
+                     color=d.get("color"), owner={"project": d["project"], "panel": d["panel"]},
+                     ref_height=float(_n._bank().project.get("reference_height_m") or 1.70))
+        return web.json_response(r)
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
+@R.put("/comic/api/empty_location/{lid}")
+async def studio_empty_location_edit(request):
+    """{size, color, name}: new size or color = a plain picture again (the horizon and camera stay)."""
+    lid = request.match_info["lid"]
+    d = await request.json()
+    try:
+        EP = _ep()
+        if not EP.is_empty_panel(_n.BANK_ROOT, lid):
+            raise ValueError("not an empty panel's location")
+        old = EP.info(_n.BANK_ROOT, lid)
+        r = EP.write(_n.BANK_ROOT, lid, name=str(d.get("name") or old.get("name") or "Empty panel"),
+                     size=d.get("size") or old.get("size") or [896, 1152], color=d.get("color"),
+                     ref_height=float(_n._bank().project.get("reference_height_m") or 1.70))
+        return web.json_response(r)
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
+@R.post("/comic/api/empty_location/{lid}/background")
+async def studio_empty_location_bg(request):
+    """{subfolder, filename, prompt, seed}: a rendered background (output/comic_studio/views) becomes the picture."""
+    import folder_paths
+    lid = request.match_info["lid"]
+    d = await request.json()
+    try:
+        EP = _ep()
+        if not EP.is_empty_panel(_n.BANK_ROOT, lid):
+            raise ValueError("not an empty panel's location")
+        sub = os.path.normpath(str(d.get("subfolder", "")).replace("/", os.sep))
+        if sub.split(os.sep)[:2] != ["comic_studio", "views"]:
+            raise ValueError("the picture must come from output/comic_studio/views")
+        src = os.path.join(folder_paths.get_output_directory(), sub, os.path.basename(d["filename"]))
+        old = EP.info(_n.BANK_ROOT, lid)
+        r = EP.write(_n.BANK_ROOT, lid, name=old.get("name") or "Empty panel", size=old.get("size") or [896, 1152],
+                     picture=src, background={"prompt": str(d.get("prompt") or ""), "seed": int(d.get("seed") or 1)},
+                     ref_height=float(_n._bank().project.get("reference_height_m") or 1.70))
         return web.json_response(r)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=400)
@@ -1133,7 +1278,7 @@ def _recipes():
     if tools not in sys.path:
         sys.path.insert(0, tools)
     import recipes
-    for name in ("bank", "creator", "regional", "qwen_edit", "library", "floor", "panorama"):   # helper modules too, so edits apply without a restart
+    for name in ("bank", "creator", "regional", "qwen_edit", "library", "floor", "panorama", "empty_panel"):   # helper modules too, so edits apply without a restart
         if name in sys.modules:
             importlib.reload(sys.modules[name])
     return importlib.reload(recipes)

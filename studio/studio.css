@@ -72,6 +72,9 @@ input[type=checkbox] { padding: 0; }
 .tool svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .tool.active { background: var(--accent2); border-color: var(--accent); }
 .tsep { width: 24px; height: 1px; background: var(--line); margin: 2px 0; }
+.tsubs { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; border-left: 2px solid #ff78c8; padding-left: 3px; }
+.tsubs .tool.sub { width: 26px; height: 26px; }
+.tsubs .tool.sub svg { width: 15px; height: 15px; }
 /* panels sub-sidebar (toggled from the tools column, Panel mode) */
 #panelList { display: none; flex: none; width: var(--sb-plist); position: relative; flex-direction: column; min-height: 0; background: #25262a;
   border-right: 1px solid var(--line); }
@@ -165,6 +168,16 @@ body.place-open:not(.create-mode):not(.page-mode) #placeSide { display: flex; }
 .ltools .kv { margin: 0; }
 .msel-row { display: flex; gap: 6px; align-items: center; justify-content: flex-start; }
 .msel-row .gm { flex: 1; }
+.area-item { border: 1px solid #3a3d44; border-radius: 6px; padding: 6px; margin: 6px 0; }
+.area-item textarea { width: 100%; box-sizing: border-box; }
+.area-item .row.ar { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.area-item .row.ar > select { flex: 1; width: auto; }
+.area-item .row.ar > .aSeed { width: 80px; flex: none; }
+.area-item .row.ar > label { display: flex; align-items: center; gap: 3px; color: var(--dim); white-space: nowrap; }
+.area-item .row.ar > .note { margin: 0; white-space: nowrap; }
+.aTool.cur, .aPaint.cur { border-color: #ff78c8; color: #ff78c8; }
+.area-item.cur { border-color: #ff78c8; }
+.area-item .aKind { margin: 0; white-space: nowrap; }
 .layer .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layer .eye, .layer .lock { width: 18px; text-align: center; color: var(--dim); flex: none; }
 .layer .lock svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.9; vertical-align: -2px; }

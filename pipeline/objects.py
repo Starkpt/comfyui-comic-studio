@@ -12,6 +12,7 @@ Saved in floor.json: "_objects_auto"[view] = {sig, objects, floor_z, map} and "_
 """
 import json
 import os
+import re
 
 import numpy as np
 
@@ -173,10 +174,12 @@ def forget(loc_dir, view):
 
 
 # ------------------------------------------------------------------ occlusion for Make Panel (ComicPlaceLayers)
-def occ_spec(loc_dir, view, feet_y, figures=None):
+def occ_spec(loc_dir, view, feet_y, figures=None, area=None):
     """What ComicPlaceLayers needs to hide a layer behind the view's objects: {map, z_cm (nearest distance that still
     covers the feet), hide (object numbers switched off)}; crowds: z_cm per figure box. None when nothing is known."""
     e = cached(loc_dir, view)
+    if area:                                   # a panel's painted copy: its own map (location objects + added ones)
+        e = {"floor_z": area["floor_z"], "objects": (e or {}).get("objects", []) + area["objects"]}
     if not e:
         return None
     fz = e["floor_z"]
@@ -187,7 +190,7 @@ def occ_spec(loc_dir, view, feet_y, figures=None):
         r = min(len(fz) - 1, max(0, int(round(y))))
         z = fz[r]
         return None if z is None else int(z - MARGIN_M * 100)
-    spec = {"map": map_path(loc_dir, view), "hide": hide}
+    spec = {"map": area["map"] if area else map_path(loc_dir, view), "hide": hide}
     if figures:
         spec["figs"] = [{"x0": f["x"] - f["w"] * 0.6, "x1": f["x"] + f["w"] * 0.6, "y0": f["y"] - f["body_px"] * 1.1,
                          "y1": f["y"] + 4, "z_cm": lim(f["y"])} for f in figures if lim(f["y"]) is not None]
@@ -220,3 +223,59 @@ def cover_mask(spec, W, H):
     else:
         m = on & (z < spec["z_cm"])
     return cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.8)
+
+
+# ------------------------------------------------------------------ prompt areas: things added to a panel's copy
+SEAT_WORDS = ("bench", "sofa", "couch", "armchair", "chair", "stool", "ottoman", "bed")
+
+
+def _area_label(prompt):
+    t = (prompt or "").lower()
+    for w in SEAT_WORDS:                       # a seat keeps its word, so the app offers sit spots on it
+        if re.search(rf"\b{w}\b", t):
+            return f"{w} (added)"
+    words = re.sub(r"^(an?|the|some)\s+", "", t.strip()).split()
+    return ("added: " + " ".join(words[:3]))[:40] if words else "added"
+
+
+def area_objects(base_map, floor_z_cm, steps, W, H, start_n):
+    """Things the prompt areas added, as objects: per "add" step, the pixels that changed inside the area
+    (before vs after, cleaned up) -> outline; distance = the floor's at its lowest row (it stands there).
+    steps: [{before, after (paths), mask (HxW uint8 area), prompt}]. base_map: the location's per-pixel map (or None).
+    -> (objects in plate fractions, RGBA map with the added ones written over the location's)."""
+    import cv2
+    from PIL import Image
+    rgba = np.zeros((H, W, 4), np.uint8)
+    if base_map and os.path.isfile(base_map):
+        a = np.array(Image.open(base_map).convert("RGBA"))
+        rgba = a if a.shape[:2] == (H, W) else cv2.resize(a, (W, H), interpolation=cv2.INTER_NEAREST)
+    objs, n = [], start_n
+    k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    k11 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    for s in steps:
+        b = np.array(Image.open(s["before"]).convert("RGB").resize((W, H))).astype(np.int16)
+        f = np.array(Image.open(s["after"]).convert("RGB").resize((W, H))).astype(np.int16)
+        d = cv2.GaussianBlur(np.abs(f - b).max(axis=2).astype(np.float32), (0, 0), 2)
+        area = cv2.dilate(s["mask"], k5)
+        m = ((d > 38) & (area > 0)).astype(np.uint8)
+        m = cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_OPEN, k5), cv2.MORPH_CLOSE, k11)
+        cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        filled = np.zeros_like(m)
+        cs = [c for c in cs if cv2.contourArea(c) >= 0.0015 * W * H]
+        for c in sorted(cs, key=cv2.contourArea, reverse=True)[:3]:
+            filled[:] = 0
+            cv2.drawContours(filled, [c], -1, 1, -1)
+            ys, xs = np.nonzero(filled)
+            base = int(ys.max())
+            z = floor_z_cm[min(len(floor_z_cm) - 1, base)] if floor_z_cm else None
+            if z is None:                          # above the horizon (on a wall, in the sky): hides nobody
+                continue
+            n += 1
+            on = filled > 0
+            rgba[on, 0], rgba[on, 1], rgba[on, 2], rgba[on, 3] = int(z) >> 8, int(z) & 255, n, 255
+            poly = cv2.approxPolyDP(c, max(1.5, 0.004 * (W + H)), True)[:, 0, :]
+            objs.append({"id": f"a{n}", "n": n, "label": _area_label(s.get("prompt")), "cls": -1, "added": True,
+                         "box": [round(xs.min() / W, 4), round(ys.min() / H, 4), round((xs.max() + 1) / W, 4), round((base + 1) / H, 4)],
+                         "poly": [[round(float(x) / W, 4), round(float(y) / H, 4)] for x, y in poly],
+                         "base": round((base + 1) / H, 4), "dist_m": round(z / 100, 2), "area": round(on.sum() / (W * H), 4)})
+    return objs, rgba

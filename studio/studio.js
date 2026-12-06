@@ -238,7 +238,7 @@
     let noLoc = false;
     const p = curPanel(), loc = p.loc && S.bank.locations.find((l) => l.id === p.loc.id && !l.asset_only) ? p.loc : null;
     try {
-      const first = S.bank.locations.find((l) => !l.asset_only) || S.bank.locations[0];
+      const first = S.bank.locations.find((l) => !l.asset_only && !l.empty_panel) || S.bank.locations[0];
       if (loc || first) await loadLocation(loc ? loc.id : first.id, loc && loc.view, loc && loc.lighting);
       else noLoc = true;
       for (const saved of p.layers || []) {
@@ -352,9 +352,115 @@
     const p = copyCurrent
       ? { id: newPanelId(), name: cur.name + " copy", loc: { ...cur.loc }, layers: JSON.parse(JSON.stringify(cur.layers || [])) }
       : { id: newPanelId(), name: `Panel ${S.project.panels.length + 1}`, loc: cur ? { ...cur.loc } : null, layers: [] };
+    if (cur && cur.loc && isEmptyLoc(cur.loc.id)) {           // an empty panel's location is never shared
+      if (!copyCurrent) p.loc = null;
+      else {
+        const r = await postJson("/comic/api/empty_location", { project: S.project.id, panel: p.id, name: `Empty: ${p.name}`, copy_from: cur.loc.id });
+        if (r.error) { status("Duplicate: " + r.error); return; }
+        p.loc = { id: r.id, view: r.view, lighting: r.lighting }; await reloadBank();
+      }
+    }
     const i = S.project.panels.indexOf(cur);
     S.project.panels.splice(i + 1, 0, p);
     await openPanel(p.id); save();
+  }
+  // ---------- empty panels (BACKLOG 37): a panel with a location of its own (pipeline/empty_panel.py) ----------
+  const EP_PRESETS = [["square", "Square", 1024, 1024], ["portrait", "Portrait 7:9", 896, 1152], ["p23", "Portrait 2:3", 832, 1248],
+    ["landscape", "Landscape 3:2", 1248, 832], ["wide", "Wide 16:9", 1344, 768], ["tall", "Tall 9:16", 768, 1344],
+    ["wstrip", "Wide strip", 1536, 640], ["tstrip", "Tall strip", 640, 1536]];
+  const isEmptyLoc = (id) => !!(S.bank.locations.find((l) => l.id === (id || (S.loc && S.loc.id))) || {}).empty_panel;
+  async function addEmptyPanel() {
+    storePanel();
+    const cur = curPanel();
+    const p = { id: newPanelId(), name: `Panel ${S.project.panels.length + 1}`, loc: null, layers: [] };
+    const size = S.scale ? [S.scale.width, S.scale.height] : [896, 1152];
+    const r = await postJson("/comic/api/empty_location", { project: S.project.id, panel: p.id, name: `Empty: ${p.name}`, size });
+    if (r.error) { status("Empty panel: " + r.error); return; }
+    p.loc = { id: r.id, view: r.view, lighting: r.lighting };
+    S.project.panels.splice(S.project.panels.indexOf(cur) + 1, 0, p);
+    await reloadBank();
+    await openPanel(p.id); save();
+    S.sel = (S.layers.find((l) => l.type === "plate") || {}).id; renderLayers(); renderProps();
+    status("Empty panel: set its size and color, or render a background, in the plate's properties.");
+  }
+  function scaleLayers(kx, ky) {               // the panel changed size: everything keeps its place relative to it
+    for (const l of S.layers) {
+      if ((l.type === "character" || l.type === "pair") && l.x != null) { l.x *= kx; l.y *= ky; l.seat = null; l.wall = null; }
+      if (l.type === "crowd") {
+        if (l.region) l.region = l.region.map((v, i) => v * (i % 2 ? ky : kx));
+        if (l.figures) l.figures = l.figures.map((f) => ({ ...f, x: f.x * kx, y: f.y * ky }));
+        l._pkey = null;
+      }
+      if (l.type === "blank") (l.areas || []).forEach((a) => {
+        if (a.pts) a.pts = a.pts.map(([x, y]) => [Math.round(x * kx), Math.round(y * ky)]);
+        if (a.bbox) a.bbox = a.bbox.map((v, i) => Math.round(v * (i % 2 ? ky : kx)));
+      });
+    }
+    areaCv = new WeakMap(); areaTint = new WeakMap();
+    const P = curPanel(); if (P) delete P.crop;
+  }
+  async function reloadEmptyLoc() {
+    if (S.depthTried) delete S.depthTried[S.loc.id + "/" + S.loc.view];
+    await loadLocation(S.loc.id, S.loc.view, S.loc.lighting);
+  }
+  async function resizeEmpty(W, H, color) {
+    const E = S.scale.empty_panel || {}, [W0, H0] = [S.scale.width, S.scale.height];
+    if (E.background && !confirm("A new size or color makes the panel plain again (the background is dropped; render it again after). Go on?")) return;
+    const r = await fetch(`/comic/api/empty_location/${S.loc.id}`, { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ size: [W, H], color }) }).then((x) => x.json());
+    if (r.error) { status("Empty panel: " + r.error); return; }
+    if (r.size[0] !== W0 || r.size[1] !== H0) scaleLayers(r.size[0] / W0, r.size[1] / H0);
+    await reloadEmptyLoc();
+    status(`Empty panel: ${r.size[0]} x ${r.size[1]} px, plain.`);
+  }
+  async function renderBackground() {
+    const lid = S.loc.id, prompt = ($("epPrompt").value || "").trim(), seed = parseInt($("epSeed").value, 10) || 1;
+    if (!prompt) { status("Describe the background first."); return; }
+    S.epDraft = { lid, prompt, seed }; S.epBusy = true; renderProps();
+    try {
+      const im = await runRecipe("panel_background", { location: lid, prompt, seed }, (m) => status("Background: " + m), "panel background");
+      const r = await postJson(`/comic/api/empty_location/${lid}/background`, { subfolder: im.subfolder, filename: im.filename, prompt, seed });
+      if (r.error) throw new Error(r.error);
+      S.epDraft = null;
+      if (S.loc && S.loc.id === lid) { S.epFind = lid; await reloadEmptyLoc(); }
+      status("Background rendered. The floor, walls and objects are found like on any location.");
+    } catch (e) { status("Background: " + e.message); }
+    finally { S.epBusy = false; renderProps(); }
+  }
+  function emptyPanelHtml() {
+    const E = S.scale.empty_panel; if (!E) return "";
+    const bg = E.background || {}, d = S.epDraft && S.epDraft.lid === S.loc.id ? S.epDraft : null;
+    const W = S.scale.width, H = S.scale.height, pre = EP_PRESETS.find((x) => x[2] === W && x[3] === H);
+    return `<h3 style="margin-top:4px">Empty panel</h3>
+      <div class="row"><span>Size</span><span><input id="epW" class="num" inputmode="decimal" value="${W}" style="width:70px"> x
+        <input id="epH" class="num" inputmode="decimal" value="${H}" style="width:70px"> px</span></div>
+      <div class="row"><span>Preset</span><select id="epPreset"><option value="">custom</option>${EP_PRESETS.map(([id, lb, w, h]) =>
+        `<option value="${id}" ${pre && pre[0] === id ? "selected" : ""}>${lb} (${w} x ${h})</option>`).join("")}</select></div>
+      <div class="row"><span>Color</span><input type="color" id="epColor" value="${esc(E.color || "#e8e4dc")}"></div>
+      <div class="btns"><button id="epApply">Apply size and color</button></div>
+      <p class="note">A new size or color gives a plain picture again; characters, crowds and prompt areas keep their place
+        relative to the panel. Sizes are rounded to multiples of 8 (256 to 2048).</p>
+      <h3 style="margin-top:10px">Background</h3>
+      <textarea id="epPrompt" rows="3" style="width:100%" placeholder="e.g. a quiet park at sunset, benches, cherry trees">${esc(d ? d.prompt : bg.prompt || "")}</textarea>
+      <div class="row ar" style="display:flex;gap:6px;align-items:center"><span>Seed</span><input id="epSeed" class="num" inputmode="decimal" value="${d ? d.seed : bg.seed || Math.floor(Math.random() * 1e6)}" style="width:90px">
+        <button id="epNewSeed" class="mini">New seed</button></div>
+      <div class="btns"><button id="epRender" class="primary"${S.epBusy ? " disabled" : ""}>${S.epBusy ? "Rendering..." : bg.prompt ? "Render again" : "Render background"}</button>
+        ${bg.prompt ? `<button id="epPlain"${S.epBusy ? " disabled" : ""}>Plain again</button>` : ""}</div>
+      <p class="note">${bg.prompt ? "The background is this panel's location picture. " : ""}About 30 s, in the app's style. Afterwards the
+        floor, depth, walls and objects are found like on any location; the horizon and camera below can be adjusted.
+        To use a bank location instead, pick it in the Location menu.</p>`;
+  }
+  function bindEmptyPanel() {
+    if (!S.scale.empty_panel || !$("epApply")) return;
+    $("epPreset").onchange = (e) => { const p = EP_PRESETS.find((x) => x[0] === e.target.value); if (p) { $("epW").value = p[2]; $("epH").value = p[3]; } };
+    $("epApply").onclick = () => {
+      const W = parseInt($("epW").value, 10), H = parseInt($("epH").value, 10);
+      if (!(W >= 256 && W <= 2048 && H >= 256 && H <= 2048)) { status("Size: 256 to 2048 px each way."); return; }
+      resizeEmpty(W, H, $("epColor").value);
+    };
+    $("epNewSeed").onclick = () => ($("epSeed").value = Math.floor(Math.random() * 1e6));
+    $("epRender").onclick = renderBackground;
+    if ($("epPlain")) $("epPlain").onclick = () => resizeEmpty(S.scale.width, S.scale.height, $("epColor").value);
   }
   const panelOf = (id) => (id ? S.project.panels.find((x) => x.id === id) : curPanel());
   async function dupPanel(id) { if (id && id !== S.panelId) await openPanel(id); return addPanel(true); }
@@ -376,14 +482,15 @@
   function panelThumb(p) {
     const fin = (p.layers || []).filter((l) => l.type === "panel" && l.imgUrl).pop();
     if (fin) return fin.imgUrl;
-    return p.loc ? `/comic/api/plate/${p.loc.id}/${p.loc.view}/${p.loc.lighting}` : "";
+    return p.loc ? `/comic/api/plate/${p.loc.id}/${p.loc.view}/${p.loc.lighting}?v=${p.plateV || 0}` : "";
   }
   function renderPanelList() {
     if (!S.project) return;
     const pg = S.mode === "page" && window.CSPages;
     $("plTitle").textContent = pg ? "Pages" : "Panels";
-    $("plAdd").textContent = pg ? "+ New page" : "+ New panel";
-    $("plAdd").title = pg ? "Add a new page after the current one" : "Add a new empty panel after the current one (same location)";
+    $("plAdd").textContent = pg ? "+ New page" : "+ Panel";
+    $("plAdd").title = pg ? "Add a new page after the current one" : "Add a new panel after the current one (same location, no characters yet)";
+    $("plEmpty").classList.toggle("hidden", !!pg);
     if (pg) return window.CSPages.renderList();
     $("plItems").innerHTML = S.project.panels.map((p, i) => `
       <div class="pl-item ${p.id === S.panelId ? "cur" : ""}" data-id="${p.id}" title="${esc(p.name)}">
@@ -579,9 +686,10 @@
     status("");
   }
 
-  function renderLocOptions() {
-    const opt = (l) => `<option value="${l.id}">${esc(l.name)}</option>`;
-    const made = S.bank.locations.filter((l) => !l.asset_only), todo = S.bank.locations.filter((l) => l.asset_only);
+  function renderLocOptions(cur) {
+    cur = cur || (S.loc && S.loc.id);
+    const opt = (l) => `<option value="${l.id}">${l.empty_panel ? "Empty panel (this panel)" : esc(l.name)}</option>`;
+    const made = S.bank.locations.filter((l) => !l.asset_only && (!l.empty_panel || l.id === cur)), todo = S.bank.locations.filter((l) => l.asset_only);
     $("loc").innerHTML = made.map(opt).join("") +
       (todo.length ? `<optgroup label="In Assets, not exported yet (exported when picked)">${todo.map(opt).join("")}</optgroup>` : "");
     if (S.loc) $("loc").value = S.loc.id;
@@ -605,6 +713,7 @@
       if (!(await exportLocAsset(id))) { if (S.loc) $("loc").value = S.loc.id; return; }
       L = S.bank.locations.find((l) => l.id === id);
     }
+    renderLocOptions(id);
     $("loc").value = id;
     $("locUpdate").classList.toggle("hidden", !L.stale);
     $("view").innerHTML = L.views.map((v) => `<option>${v}</option>`).join("");
@@ -615,8 +724,10 @@
     status("loading location...");
     S.scale = await api(`/comic/api/location/${id}?${q}`);
     S.loc = { id, view: $("view").value, lighting: $("lighting").value };
+    { const cp = curPanel(); if (cp && cp.plateV !== S.scale.plate_v) { cp.plateV = S.scale.plate_v; renderPanelList(); } }
     S.walls = null; S.objects = null; S.objPick = null;
-    setTimeout(async () => { await ensureDepth(false); if ($("showWalls").checked) loadWalls(); loadObjects(false, $("showObjects").checked); }, 300);
+    const findAll = S.epFind === id; S.epFind = null;          // a new empty-panel background: find everything, like a location
+    setTimeout(async () => { await ensureDepth(false); if ($("showWalls").checked || findAll) loadWalls(); loadObjects(false, $("showObjects").checked || findAll); }, 300);
     S.layers = S.layers.filter((l) => l.type !== "plate");
     S.layers.unshift({ id: uid++, type: "plate", name: `Plate: ${L.name}`, visible: true, locked: true });
     S.plate = null;
@@ -624,7 +735,7 @@
       const img = new Image();
       img.onload = () => { S.plate = img; fit(); draw(); status(""); };
       img.onerror = () => status("plate image failed to load");
-      img.src = S.scale.plate_url;
+      img.src = S.scale.plate_url + "?v=" + (S.scale.plate_v || 0);
     } else {
       status(`no plate for ${S.scale.view}_${S.scale.lighting}`);
       fit();
@@ -695,7 +806,7 @@
     const crowds = S.layers.filter((l) => l.type === "crowd");     // background extras: always behind the characters
     const rest = S.layers.filter((l) => (l.type === "character" || l.type === "pair"));
     if (S.autoDepth) rest.sort((a, b) => a.y - b.y);   // higher on the floor = farther = drawn first
-    const blanks = S.layers.filter((l) => l.type === "blank");     // empty layers (prompt areas will draw on them, BACKLOG 35)
+    const blanks = S.layers.filter((l) => l.type === "blank");     // empty layers (prompt areas, BACKLOG 35)
     return plate.concat(crowds, rest, panels, blanks);
   }
   // ---------- multi-select (BACKLOG 34): S.sel = the main one (its properties), S.multi = the others ----------
@@ -722,7 +833,420 @@
     const n = S.layers.filter((x) => x.type === "blank").length + 1;
     const l = { id: uid++, type: "blank", name: `Layer ${n}`, visible: true, locked: false };
     S.layers.push(l); S.sel = l.id; S.multi.clear(); renderLayers(); renderProps(); draw(); save();
-    status(`Added "${l.name}": an empty layer. Prompt areas (coming) will draw on it.`);
+    status(`Added "${l.name}": an empty layer. Use Draw area in its properties to add prompt areas.`);
+  }
+  // ---------- prompt areas (BACKLOG 35/49): shapes (movable points) or brush masks on an empty layer, each with its own
+  // prompt, painted one after the other into this panel's own copy of the plate (the location itself never changes).
+  // Steps are cached by a cumulative key, so changing one area repaints only from that area on. ----------
+  let areaCv = new WeakMap(), areaTint = new WeakMap();      // brush areas: mask canvas (plate size) + its pink tint
+  function normArea(a) {                       // round-1 rectangles (box) become 4-point shapes
+    if (!a.shape) {
+      a.shape = "poly";
+      if (a.box && !a.pts) { const [x0, y0, x1, y1] = a.box; a.pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]; }
+      delete a.box;
+    }
+    return a;
+  }
+  const areaLayers = () => S.layers.filter((l) => l.type === "blank" && shown(l));
+  const hasShape = (a) => (a.shape === "brush" ? !!a.brush : (a.pts || []).length >= 3);
+  const areaOn = (a) => a.on !== false && (a.prompt || "").trim() && hasShape(a);
+  const areaList = () => areaLayers().flatMap((l) => (l.areas || []).map(normArea).filter(areaOn));
+  const hashMemo = new Map();
+  const memoHash = (s) => { let h = hashMemo.get(s); if (!h) { h = strHash(s); if (hashMemo.size > 200) hashMemo.clear(); hashMemo.set(s, h); } return h; };
+  function strHash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + "." + s.length; }
+  const shapeKey = (a) => (a.shape === "brush" ? "b" + memoHash(a.brush) : a.pts.map((p) => p.map(Math.round).join(",")).join(";"));
+  function areaKeys() {
+    let k = S.loc ? `${S.loc.id}/${S.loc.view}/${S.loc.lighting}/${S.scale.plate_v || 0}` : "";
+    return areaList().map((a) => (k += `#${shapeKey(a)}|${a.mode}|${a.seed}|${a.prompt.trim()}${a.lora ? `|${a.lora}@${a.loraW ?? 0.8}` : ""}`));
+  }
+  function areaState() {                       // done = how many steps can be reused; current = the painted copy matches
+    const keys = areaKeys(), steps = ((curPanel() || {}).areaPlate || {}).steps || [];
+    let done = 0; while (done < keys.length && steps[done] && steps[done].key === keys[done]) done++;
+    return { keys, steps, done, current: keys.length > 0 && done === keys.length };
+  }
+  function plateImg() {                        // what the canvas shows as the location: the painted copy when it's current
+    if (S.mode === "page" || !S.loc) return S.plate;
+    const st = areaState();
+    if (!st.current) return S.plate;
+    const src = CSQueue.view({ type: "output", ...st.steps[st.keys.length - 1].image });
+    if (!S.areaImg || S.areaImg.src !== src) {
+      const img = new Image(); S.areaImg = { src, img: null };
+      img.onload = () => { if (S.areaImg && S.areaImg.src === src) { S.areaImg.img = img; draw(); } };
+      img.src = src;
+    }
+    return S.areaImg.img || S.plate;
+  }
+  function areaOcc() {                         // the added things of the painted copy, as objects (when it's current)
+    const st = areaState();
+    if (!st.current) return null;
+    const oc = ((curPanel() || {}).areaPlate || {}).occ;
+    return oc && oc.key === st.keys[st.keys.length - 1] ? oc : null;
+  }
+  async function areaObjects(list, steps, loc) {
+    const body = { location: loc.id, view: loc.view, lighting: loc.lighting, steps: list.map((a, i) => ({
+      before: i ? steps[i - 1].image : null, after: steps[i].image, mode: a.mode, prompt: a.prompt.trim(),
+      ...(a.shape === "brush" ? { mask: a.brush } : { points: a.pts }) })) };
+    const r = await postJson("/comic/api/area_objects", body);
+    if (r.error) throw new Error(r.error);
+    return { key: steps[steps.length - 1].key, map: r.map, objects: r.objects, floor_z: r.floor_z, margin: r.margin_cm };
+  }
+  function areaPlateParam() {                  // for Make Panel: the painted copy, only when it's current
+    const st = areaState();
+    if (!st.current) return null;
+    const im = st.steps[st.keys.length - 1].image;
+    return { subfolder: im.subfolder, filename: im.filename };
+  }
+  // geometry
+  const clampPt = (x, y) => [Math.max(0, Math.min(S.scale.width, x)), Math.max(0, Math.min(S.scale.height, y))];
+  const polyArea = (P) => Math.abs(P.reduce((s, p, i) => { const q = P[(i + 1) % P.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+  function inPoly(P, x, y) {
+    let c = false;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      const [xi, yi] = P[i], [xj, yj] = P[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  }
+  function simplify(P, eps) {                  // Ramer-Douglas-Peucker: a traced outline -> a few movable points
+    if (P.length < 4) return P;
+    const keep = new Uint8Array(P.length); keep[0] = keep[P.length - 1] = 1;
+    const st = [[0, P.length - 1]];
+    while (st.length) {
+      const [a, b] = st.pop(), [ax, ay] = P[a], [bx, by] = P[b], vx = bx - ax, vy = by - ay, L = Math.hypot(vx, vy);
+      let md = 0, mi = -1;
+      for (let i = a + 1; i < b; i++) {
+        const d = L < 1 ? Math.hypot(P[i][0] - ax, P[i][1] - ay) : Math.abs((P[i][0] - ax) * vy - (P[i][1] - ay) * vx) / L;
+        if (d > md) { md = d; mi = i; }
+      }
+      if (md > eps) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
+    }
+    const out = P.filter((_, i) => keep[i]);
+    if (out.length > 3 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) < eps * 2) out.pop();
+    return out;
+  }
+  function areaBBox(a) {
+    if (a.shape === "brush") return a.bbox || [0, 0, 0, 0];
+    const xs = a.pts.map((p) => p[0]), ys = a.pts.map((p) => p[1]);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  }
+  function brushCanvas(a) {
+    let c = areaCv.get(a);
+    if (c) return c;
+    c = document.createElement("canvas"); c.width = S.scale.width; c.height = S.scale.height; areaCv.set(a, c);
+    if (a.brush) {
+      const img = new Image();
+      img.onload = () => { c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); areaTint.delete(a); draw(); };
+      img.src = a.brush;
+    }
+    return c;
+  }
+  function brushTint(a) {
+    let t = areaTint.get(a);
+    if (t) return t;
+    const c = brushCanvas(a); t = document.createElement("canvas"); t.width = c.width; t.height = c.height;
+    const g = t.getContext("2d"); g.drawImage(c, 0, 0); g.globalCompositeOperation = "source-in";
+    g.fillStyle = "rgba(255,120,200,.42)"; g.fillRect(0, 0, t.width, t.height);
+    areaTint.set(a, t); return t;
+  }
+  function brushPaint(a, px, py, last, erase) {
+    const g = brushCanvas(a).getContext("2d"), r = S.brush / 2 / S.view.z;
+    g.globalCompositeOperation = erase ? "destination-out" : "source-over";
+    g.strokeStyle = g.fillStyle = "#fff"; g.lineCap = "round"; g.lineWidth = r * 2;
+    if (last) { g.beginPath(); g.moveTo(last[0], last[1]); g.lineTo(px, py); g.stroke(); }
+    g.beginPath(); g.arc(px, py, r, 0, 7); g.fill();
+    if (!erase) { const b = a.bbox || [px, py, px, py]; a.bbox = [Math.min(b[0], px - r), Math.min(b[1], py - r), Math.max(b[2], px + r), Math.max(b[3], py + r)].map((v, i) => Math.max(0, Math.min(i % 2 ? S.scale.height : S.scale.width, v))); }
+    areaTint.delete(a);
+  }
+  function areaHit(a, px, py) {
+    if (!hasShape(a) && !(a.shape === "brush" && areaCv.has(a))) return false;
+    if (a.shape !== "brush") return inPoly(a.pts, px, py);
+    const b = areaBBox(a);
+    if (px < b[0] || px > b[2] || py < b[1] || py > b[3]) return false;
+    return brushCanvas(a).getContext("2d", { willReadFrequently: true }).getImageData(Math.floor(px), Math.floor(py), 1, 1).data[3] > 20;
+  }
+  function newArea(l, props, focus) {
+    l.areas = l.areas || [];
+    const a = { id: Math.max(0, ...l.areas.map((x) => x.id)) + 1, prompt: "", mode: "add", seed: Math.floor(Math.random() * 1e6), on: true, ...props };
+    l.areas.push(a); S.areaSel = a.id; if (focus) S.areaFocus = a.id;
+    renderProps(); draw(); save();
+    status("Area added: describe what goes there, then Apply areas.");
+    return a;
+  }
+  function finishLasso() {
+    const L = S.areaLasso; S.areaLasso = null; S.areaDraw = null;
+    const l = L && S.layers.find((x) => x.id === L.lid);
+    if (!l) { renderProps(); draw(); return; }
+    const pts = simplify(L.pts.map((p) => clampPt(p[0], p[1])), 2 / S.view.z).map((p) => p.map(Math.round));
+    if (pts.length < 3 || polyArea(pts) < 64) { status("That shape is too small: draw a bigger one."); renderProps(); draw(); return; }
+    if (l.type === "panel") return fillPanelPoly(l, pts);
+    newArea(l, { shape: "poly", pts }, true);
+  }
+  // mouse: drawing tools (S.areaDraw = {lid, tool: rect | lasso | brush, aid}) and editing the selected layer's areas
+  function areaMouseDown(e, px, py) {
+    const D = S.areaDraw, near = 9 / S.view.z;
+    if (D) {
+      const l = S.layers.find((x) => x.id === D.lid);
+      if (!l || (l.locked && !D.panel) || !shown(l)) { S.areaDraw = null; S.areaLasso = null; return false; }
+      if (e.button !== 0) return true;
+      if (D.tool === "rect") { S.drag = { area: "rect", l, x0: px, y0: py, x1: px, y1: py }; return true; }
+      if (D.tool === "lasso") {
+        const L = S.areaLasso;
+        if (L && L.pts.length >= 3 && Math.hypot(px - L.pts[0][0], py - L.pts[0][1]) < near) { finishLasso(); return true; }
+        if (L) L.pts.push([px, py]); else S.areaLasso = { lid: l.id, pts: [[px, py]] };
+        S.drag = { area: "lasso", traced: 0 }; return true;
+      }
+      if (D.tool === "brush") {
+        let a = (l.areas || []).find((x) => x.id === D.aid && x.shape === "brush");
+        if (!a) { a = newArea(l, { shape: "brush", brush: "" }); D.aid = a.id; }
+        S.drag = { area: "brush", a, erase: e.altKey || !!D.erase, last: [px, py] };
+        brushPaint(a, px, py, null, S.drag.erase); return true;
+      }
+    }
+    const l = S.layers.find((x) => x.id === S.sel);
+    if (!l || l.type !== "blank" || l.locked || !shown(l) || !(l.areas || []).length) return false;
+    const sel = l.areas.find((a) => a.id === S.areaSel);
+    if (sel && normArea(sel).shape === "poly") {
+      const i = sel.pts.findIndex((p) => Math.hypot(p[0] - px, p[1] - py) < near);
+      if (i >= 0 && (e.button === 2 || e.altKey)) {
+        if (sel.pts.length > 3) { sel.pts.splice(i, 1); save(); renderProps(); draw(); } else status("A shape needs at least 3 points.");
+        return true;
+      }
+      if (i >= 0 && e.button === 0) { S.drag = { area: "pt", a: sel, i, k0: shapeKey(sel) }; return true; }
+    }
+    if (e.button !== 0) return false;
+    const hit = [...l.areas].reverse().find((a) => areaHit(normArea(a), px, py));
+    if (!hit) return false;
+    if (S.areaSel !== hit.id) { S.areaSel = hit.id; renderProps(); }
+    S.drag = hit.shape === "poly" ? { area: "move", a: hit, p0: [px, py], pts0: hit.pts.map((p) => p.slice()), k0: shapeKey(hit) } : { area: "noop" };
+    draw(); return true;
+  }
+  function areaMouseMove(d, px, py) {
+    if (d.area === "rect") { d.x1 = px; d.y1 = py; }
+    else if (d.area === "lasso") {
+      const L = S.areaLasso, q = L.pts[L.pts.length - 1];
+      if (Math.hypot(px - q[0], py - q[1]) > 5 / S.view.z) { L.pts.push([px, py]); d.traced++; }
+    }
+    else if (d.area === "brush") { brushPaint(d.a, px, py, d.last, d.erase); d.last = [px, py]; }
+    else if (d.area === "pt") d.a.pts[d.i] = clampPt(px, py);
+    else if (d.area === "move") {
+      const b = d.pts0.reduce((m, p) => [Math.min(m[0], p[0]), Math.min(m[1], p[1]), Math.max(m[2], p[0]), Math.max(m[3], p[1])], [1e9, 1e9, -1e9, -1e9]);
+      const dx = Math.max(-b[0], Math.min(S.scale.width - b[2], px - d.p0[0])), dy = Math.max(-b[1], Math.min(S.scale.height - b[3], py - d.p0[1]));
+      d.a.pts = d.pts0.map((p) => [p[0] + dx, p[1] + dy]);
+    }
+  }
+  function areaMouseUp(e) {
+    const d = S.drag; S.drag = null;
+    if (d.area === "rect") {
+      const r = cv.getBoundingClientRect(); [d.x1, d.y1] = toPlate(e.clientX - r.left, e.clientY - r.top); S.areaDraw = null;
+      const [x0, x1] = [d.x0, d.x1].map((v) => Math.round(Math.max(0, Math.min(S.scale.width, v)))).sort((a, b) => a - b);
+      const [y0, y1] = [d.y0, d.y1].map((v) => Math.round(Math.max(0, Math.min(S.scale.height, v)))).sort((a, b) => a - b);
+      if (x1 - x0 < 8 || y1 - y0 < 8) { status("That area is too small: drag a bigger rectangle."); renderProps(); draw(); return; }
+      if (d.l.type === "panel") return fillPanelPoly(d.l, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+      newArea(d.l, { shape: "poly", pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] }, true); return;
+    }
+    if (d.area === "lasso") { if (d.traced >= 5) finishLasso(); draw(); return; }
+    if (d.area === "brush") { d.a.brush = brushCanvas(d.a).toDataURL("image/png"); d.a.bbox = d.a.bbox && d.a.bbox.map(Math.round); save(); renderProps(); draw(); return; }
+    if (d.area === "pt" || d.area === "move") {
+      d.a.pts = d.a.pts.map((p) => p.map(Math.round));
+      if (shapeKey(d.a) !== d.k0) { save(); renderProps(); }
+      draw();
+    }
+  }
+  function areaDblClick(px, py) {
+    if (S.areaLasso) { finishLasso(); return true; }
+    const l = S.layers.find((x) => x.id === S.sel), a = l && l.type === "blank" && !l.locked && (l.areas || []).find((x) => x.id === S.areaSel);
+    if (!a || normArea(a).shape !== "poly") return false;
+    const P = a.pts; let best = -1, bd = 10 / S.view.z;
+    for (let i = 0; i < P.length; i++) {
+      const [ax, ay] = P[i], [bx, by] = P[(i + 1) % P.length], vx = bx - ax, vy = by - ay;
+      const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy || 1)));
+      const dd = Math.hypot(px - ax - t * vx, py - ay - t * vy); if (dd < bd) { bd = dd; best = i; }
+    }
+    if (best < 0) return false;
+    P.splice(best + 1, 0, [Math.round(px), Math.round(py)]); save(); renderProps(); draw(); return true;
+  }
+  async function applyAreas() {
+    const st = areaState(), list = areaList(), P = curPanel();
+    if (!list.length) { status("No areas to paint: draw one and give it a prompt."); return; }
+    if (st.current && areaOcc()) { status("The areas are already painted."); return; }
+    const loc = { ...S.loc }, steps = st.steps.slice(0, st.done);
+    S.areaBusy = true; renderProps();
+    try {
+      for (let i = st.done; i < list.length; i++) {
+        const a = list[i], prev = i ? steps[i - 1].image : null;
+        const im = await runRecipe("area_paint", { location: loc.id, view: loc.view, lighting: loc.lighting, image: prev,
+          ...(a.shape === "brush" ? { mask: a.brush } : { points: a.pts }), prompt: a.prompt.trim(), mode: a.mode, seed: a.seed,
+          ...(a.lora ? { lora: a.lora, lora_weight: a.loraW ?? 0.8 } : {}) },
+          (m) => status(`Area ${i + 1} of ${list.length}: ${m}`), `prompt area ${i + 1}`);
+        steps.push({ key: st.keys[i], image: { subfolder: im.subfolder, filename: im.filename, type: "output" } });
+        P.areaPlate = { steps: steps.slice() };
+        if (P === curPanel()) save();
+        draw();
+      }
+      let added = 0;
+      try {
+        status("Finding what the areas added (so it can hide characters)...");
+        const oc = await areaObjects(list, steps, loc);
+        P.areaPlate = { steps: steps.slice(), occ: oc }; added = oc.objects.length;
+        if (P === curPanel()) { save(); await loadObjects(false, false); }
+      } catch (e) { console.warn("area objects", e); }
+      status(`Painted ${list.length - st.done} area${list.length - st.done > 1 ? "s" : ""}${st.done ? ` (${st.done} reused)` : ""}` +
+        `${added ? `; ${added} added thing${added > 1 ? "s" : ""} can hide characters` : ""}. Make Panel uses this copy of the location.`);
+    } catch (e) { status("Prompt areas: " + e.message); }
+    finally { S.areaBusy = false; renderProps(); draw(); }
+  }
+  function drawAreas() {
+    const [ox, oy] = toScreen(0, 0), W = S.scale.width * S.view.z, H = S.scale.height * S.view.z;
+    ctx.save(); ctx.font = "12px Segoe UI"; ctx.textAlign = "left";
+    const label = (x, y, col, t) => {
+      const [sx, sy] = toScreen(x, y), tw = ctx.measureText(t).width + 8;
+      ctx.setLineDash([]); ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(sx, sy - 16, tw, 16); ctx.fillStyle = col; ctx.fillText(t, sx + 4, sy - 4);
+    };
+    const path = (P) => { ctx.beginPath(); P.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); };
+    let n = 0;
+    for (const l of areaLayers()) {
+      const on = l.id === S.sel || S.multi.has(l.id);
+      for (const a of (l.areas || []).map(normArea)) {
+        const live = areaOn(a); if (live) n++;
+        if (!hasShape(a) && !areaCv.has(a)) continue;
+        const sel = l.id === S.sel && a.id === S.areaSel, col = !live ? "rgba(175,175,175,.95)" : on ? "rgba(255,120,200,1)" : "rgba(255,120,200,.55)";
+        const bb = areaBBox(a);
+        if (a.shape === "brush") {
+          ctx.globalAlpha = sel ? 1 : on ? 0.8 : 0.45; ctx.drawImage(brushTint(a), ox, oy, W, H); ctx.globalAlpha = 1;
+          if (sel) { const [x0, y0] = toScreen(bb[0], bb[1]), [x1, y1] = toScreen(bb[2], bb[3]); ctx.setLineDash([3, 3]); ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); }
+        } else {
+          path(a.pts); ctx.closePath();
+          if (sel) { ctx.fillStyle = "rgba(255,120,200,.12)"; ctx.fill(); }
+          ctx.setLineDash(sel ? [] : on ? [6, 4] : [3, 4]); ctx.strokeStyle = col; ctx.lineWidth = sel ? 2 : 1.5; ctx.stroke();
+          if (sel && !l.locked) for (const [x, y] of a.pts) {
+            const [sx, sy] = toScreen(x, y); ctx.setLineDash([]); ctx.fillStyle = "#fff"; ctx.strokeStyle = "#b0307a"; ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.rect(sx - 4, sy - 4, 8, 8); ctx.fill(); ctx.stroke();
+          }
+        }
+        if (on || S.areaDraw) label(bb[0], bb[1], col, `${live ? n : "–"} ${(a.prompt || "(no prompt)").trim().slice(0, 40)}`);
+      }
+    }
+    const d = S.drag;
+    if (d && d.area === "rect") {
+      const [x0, y0] = toScreen(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1)), [x1, y1] = toScreen(Math.max(d.x0, d.x1), Math.max(d.y0, d.y1));
+      ctx.setLineDash([4, 3]); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    }
+    if (S.areaLasso) {
+      const P = S.areaLasso.pts; path(S.mouse && !(d && d.area === "lasso" && d.traced) ? P.concat([S.mouse]) : P);
+      ctx.setLineDash([4, 3]); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
+      const [fx, fy] = toScreen(P[0][0], P[0][1]); ctx.setLineDash([]); ctx.fillStyle = "#ff78c8"; ctx.beginPath(); ctx.arc(fx, fy, 6, 0, 7); ctx.fill();
+    }
+    if (((S.areaDraw && S.areaDraw.tool === "brush") || (S.tool === "area" && S.areaSub === "brush" && !S.areaDraw)) && S.mouse) {
+      const [sx, sy] = toScreen(S.mouse[0], S.mouse[1]); ctx.setLineDash([]); ctx.strokeStyle = S.areaDraw && S.areaDraw.erase ? "#ff7070" : "#ff9ad5";
+      ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(sx, sy, S.brush / 2, 0, 7); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  S.areaSub = LS.get("areaSub", "brush");
+  function areaToolTarget() {                  // the Area tool draws on the selected empty layer, else the one it used last, else a new one
+    let l = S.layers.find((x) => x.id === S.sel);
+    const ok = (x) => x && x.type === "blank" && !x.locked && shown(x);
+    if (!ok(l)) l = S.layers.find((x) => x.id === S.areaLayer && ok(x));
+    if (!l) { newBlank(); l = S.layers[S.layers.length - 1]; }
+    S.areaLayer = l.id;
+    if (S.sel !== l.id || S.multi.size) { S.sel = l.id; S.multi.clear(); renderLayers(); renderProps(); }
+    return l;
+  }
+  function areaToolDown() {
+    const l = areaToolTarget(), D = S.areaDraw;
+    if (!D || D.lid !== l.id || D.tool !== S.areaSub) S.areaDraw = { lid: l.id, tool: S.areaSub, paint: false, erase: false, fromTool: true };
+  }
+  function setAreaSub(sub) {
+    S.areaSub = sub; LS.set("areaSub", sub);
+    if (S.areaDraw && S.areaDraw.fromTool) { S.areaDraw = null; S.areaLasso = null; }
+    setTool("area"); draw();
+  }
+  async function areaLoras() {                // SDXL LoRAs for prompt areas (Qwen ones and the _archive folder left out)
+    if (!S.loraList) {
+      S.loraList = [];
+      try { S.loraList = (await api("/models/loras")).filter((f) => !/^(_archive|qwen)[\\/]/i.test(f) && !/_steps_\d+_?\.safetensors$/i.test(f)); } catch (e) { /* none */ }
+      renderProps();
+    }
+    return S.loraList;
+  }
+  function setAreaTool(l, tool, aid) {
+    const D = S.areaDraw;
+    S.areaLasso = null;
+    const same = D && D.lid === l.id && D.tool === tool && (aid ? D.paint && D.aid === aid : !D.paint);   // clicking the active tool turns it off
+    S.areaDraw = same ? null : { lid: l.id, tool, aid, paint: !!aid, erase: false };
+    renderProps(); draw();
+  }
+  function blankProps(l) {
+    if (!S.loraList) areaLoras();
+    const st = areaState(), list = areaList(), D = S.areaDraw && S.areaDraw.lid === l.id ? S.areaDraw : null;
+    const mine = (l.areas || []).map(normArea), num = (a) => list.indexOf(a) + 1;
+    const tb = (t, txt, tip) => `<button class="aTool${D && D.tool === t && !D.paint ? " cur" : ""}" data-t="${t}" title="${tip}"${l.locked ? " disabled" : ""}>${txt}</button>`;
+    const help = !D ? `Pick a tool, then draw on the location. Click an area to select it: drag its points to reshape it, double-click
+        an edge to add a point, right-click (or Alt+click) a point to remove it, drag inside to move it.`
+      : D.tool === "rect" ? "Drag a rectangle on the location. Its 4 corners can be moved afterwards."
+      : D.tool === "lasso" ? "Click point by point (click the first point, double-click or press Enter to close), or hold the button and trace the outline. Esc cancels."
+      : `Paint the area; hold Alt (or tick Erase) to erase. [ and ] change the size. Click the tool again when done.`;
+    $("props").innerHTML = `<div class="row"><span>Name</span><input id="bName" value="${esc(l.name)}"></div>
+      <h3 style="margin-top:10px">Prompt areas</h3>
+      <p class="note">Draw an area on the location and say what goes there ("a potted plant", "a framed poster"). The areas are
+        painted into this panel's own copy of the location; the location itself doesn't change.</p>
+      <div class="btns area-tools">${tb("rect", "Rectangle", "Drag a rectangle")}${tb("lasso", "Shape", "Click points or trace an outline")}${tb("brush", "Brush", "Paint a new area")}</div>
+      ${D && D.tool === "brush" ? `<div class="row"><span>Brush size</span><input type="range" id="aBrush" min="4" max="200" value="${S.brush}"></div>
+        <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="aErase"${D.erase ? " checked" : ""}> Erase (or hold Alt)</label>` : ""}
+      <p class="note">${help}</p>
+      ${mine.map((a) => `<div class="area-item${a.id === S.areaSel ? " cur" : ""}" data-a="${a.id}">
+        <div class="row ar"><b class="aPick" style="min-width:16px;cursor:pointer" title="Select it on the canvas">${areaOn(a) ? num(a) : "–"}</b>
+          <span class="aKind note" title="${a.shape === "brush" ? "Painted with the brush" : "A shape with movable points"}">${a.shape === "brush" ? "brush" : `${(a.pts || []).length} pts`}</span>
+          <label title="Use this area"><input type="checkbox" class="aOn" ${a.on !== false ? "checked" : ""}> on</label>
+          <select class="aMode" title="Add something: new things appear (repaint 0.95). Change what's there: keeps the layout (0.75).">
+            <option value="add"${a.mode === "add" ? " selected" : ""}>Add something</option>
+            <option value="change"${a.mode === "change" ? " selected" : ""}>Change what's there</option></select>
+          <button class="aDel mini danger" title="Delete this area">✕</button></div>
+        <textarea class="aPrompt" rows="2" placeholder="What goes in this area">${esc(a.prompt || "")}</textarea>
+        <div class="row ar"><span>Seed</span><input class="aSeed num" inputmode="decimal" value="${a.seed}">
+          <button class="aNew mini" title="Another seed: a different take">New seed</button>
+          ${a.shape === "brush" ? `<button class="aPaint mini${D && D.paint && D.aid === a.id ? " cur" : ""}" title="Paint more of this area (or erase)"${l.locked ? " disabled" : ""}>${D && D.paint && D.aid === a.id ? "Painting" : "Paint"}</button>` : ""}
+          <span class="note">${(() => { const b = areaBBox(a); return `${Math.round(b[2] - b[0])} x ${Math.round(b[3] - b[1])} px`; })()}</span></div>
+        <div class="row ar"><span>LoRA</span><select class="aLora" title="Optional: a trained item, place or style LoRA for this area (put its trigger word in the prompt)">
+          <option value="">none</option>${(S.loraList || []).concat(a.lora && !(S.loraList || []).includes(a.lora) ? [a.lora] : []).map((f) =>
+            `<option value="${esc(f)}" ${a.lora === f ? "selected" : ""}>${esc(f.replace(/\.safetensors$/, ""))}</option>`).join("")}</select>
+          ${a.lora ? `<input class="aLoraW num" inputmode="decimal" value="${a.loraW ?? 0.8}" title="LoRA strength" style="width:52px">` : ""}</div></div>`).join("")}
+      <div class="btns"><button id="aApply"${S.areaBusy || !list.length || (st.current && areaOcc()) ? " disabled" : ""}>${S.areaBusy ? "Painting..." : "Apply areas"}</button></div>
+      <p class="note aState">${!list.length ? "No areas with a prompt yet." : st.current ? `Painted: the canvas and Make Panel use this copy (${list.length} area${list.length > 1 ? "s" : ""}).`
+        : `Areas changed: Apply to paint ${list.length - st.done} of ${list.length}${st.done ? ` (the first ${st.done} are reused)` : ""}, about 15 s each. Until then the canvas and Make Panel use the plain location.`}</p>
+      <p class="note">Areas of all visible empty layers are painted in layer order. Limits: things you add aren't known to the
+        walls and objects (characters aren't hidden behind them), and they fill the area you draw.</p>`;
+    $("bName").onchange = (e) => { l.name = e.target.value.trim() || l.name; renderLayers(); save(); };
+    document.querySelectorAll("#props .aTool").forEach((b) => (b.onclick = () => setAreaTool(l, b.dataset.t)));
+    if ($("aBrush")) $("aBrush").oninput = (e) => { S.brush = +e.target.value; draw(); };
+    if ($("aErase")) $("aErase").onchange = (e) => { D.erase = e.target.checked; draw(); };
+    $("aApply").onclick = applyAreas;
+    document.querySelectorAll("#props .area-item").forEach((el) => {
+      const a = mine.find((x) => x.id === +el.dataset.a), q = (s) => el.querySelector(s);
+      const ch = (fn, re) => (e) => { fn(e); save(); draw(); if (re) renderProps(); else refreshAreaNote(); };
+      q(".aPick").onclick = () => { S.areaSel = a.id; renderProps(); draw(); };
+      q(".aOn").onchange = ch((e) => (a.on = e.target.checked), true);
+      q(".aMode").onchange = ch((e) => (a.mode = e.target.value));
+      q(".aPrompt").oninput = ch((e) => (a.prompt = e.target.value));
+      q(".aPrompt").onchange = () => renderProps();
+      q(".aSeed").onchange = ch((e) => { const v = parseInt(e.target.value, 10); if (Number.isFinite(v) && v >= 0) a.seed = v; e.target.value = a.seed; });
+      q(".aNew").onclick = ch(() => (a.seed = Math.floor(Math.random() * 1e6)), true);
+      q(".aDel").onclick = ch(() => { l.areas = l.areas.filter((x) => x !== a); if (S.areaDraw && S.areaDraw.aid === a.id) S.areaDraw = null; }, true);
+      if (q(".aPaint")) q(".aPaint").onclick = () => { S.areaSel = a.id; setAreaTool(l, "brush", a.id); };
+      q(".aLora").onchange = ch((e) => { a.lora = e.target.value || undefined; if (!a.lora) delete a.loraW; }, true);
+      if (q(".aLoraW")) q(".aLoraW").onchange = ch((e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) a.loraW = Math.max(-2, Math.min(2, v)); e.target.value = a.loraW ?? 0.8; });
+    });
+    if (S.areaFocus) { const t = document.querySelector(`#props .area-item[data-a="${S.areaFocus}"] .aPrompt`); S.areaFocus = null; if (t) t.focus(); }
+  }
+  function refreshAreaNote() {                 // while typing: only the Apply button state, no re-render (keeps the caret)
+    const b = $("aApply"); if (!b) return;
+    const st = areaState(); b.disabled = S.areaBusy || !areaList().length || (st.current && !!areaOcc());
+  }
+  function deleteArea() {                      // Delete key with an area selected: only that area, not the layer
+    const l = S.layers.find((x) => x.id === S.sel), a = l && l.type === "blank" && !l.locked && (l.areas || []).find((x) => x.id === S.areaSel);
+    if (!a) return false;
+    l.areas = l.areas.filter((x) => x !== a); S.areaSel = null; renderProps(); draw(); save(); status("Area deleted.");
+    return true;
   }
   function cloneLayer(l, dx) {
     const { img, job, mask, _tint, maskUsed, fixJob, err, preview, _pkey, ...keep } = l;
@@ -1590,13 +2114,7 @@
     if (l && l.type === "group") return;
     if (l && (l.type === "character" || l.type === "pair")) S.lastFig = l.id;
     if (!l) { $("props").innerHTML = `<p class="note">Select a layer.</p>`; return; }
-    if (l.type === "blank") {
-      $("props").innerHTML = `<div class="row"><span>Name</span><input id="bName" value="${esc(l.name)}"></div>
-        <p class="note">An empty, transparent layer. It doesn't show anything yet: prompt areas (regions with their own prompt)
-          will be drawn on it. It can be named, hidden, locked, grouped, duplicated and deleted.</p>`;
-      $("bName").onchange = (e) => { l.name = e.target.value.trim() || l.name; renderLayers(); save(); };
-      return;
-    }
+    if (l.type === "blank") return blankProps(l);
     if (l.type === "panel") {
       const onCanvas = [...new Set(S.layers.filter((x) => x.type === "character" && !x.creature).map((x) => x.charId))];
       const fx = l.fix || (l.fix = { prompt: "", character: "", denoise: 0.75 });
@@ -1606,12 +2124,17 @@
         Hide it (eye) to see and edit the layout below.</div>
         <div class="btns"><a href="${l.imgUrl}" target="_blank"><button>Open full size</button></a></div>
         <h3 style="margin-top:12px">Fix an area (inpaint)</h3>
-        <p class="note">Brush tool (B) paints the area to redo; hold Alt or press E to erase. [ and ] change the size.</p>
+        <p class="note">Brush tool (B) paints the area to redo; hold Alt or press E to erase. [ and ] change the size.
+          Or draw it: <b>Rectangle</b> or <b>Shape</b> (click points, or trace; they add to the mask).</p>
+        <div class="btns">${[["rect", "Rectangle"], ["lasso", "Shape"]].map(([t, lb]) => `<button class="fShape${S.areaDraw && S.areaDraw.panel && S.areaDraw.lid === l.id && S.areaDraw.tool === t ? " cur aTool" : ""}" data-t="${t}">${lb}</button>`).join("")}</div>
         <div class="row"><span>Brush</span><input type="range" id="fBrush" min="4" max="200" value="${S.brush}"></div>
         <div class="row"><span>Describe</span><input id="fPrompt" value="${fx.prompt.replace(/"/g, "&quot;")}" placeholder="e.g. black hair, plain wall behind"></div>
         <div class="row"><span>Character</span><select id="fChar"><option value="">none (background / edges)</option>
           ${onCanvas.map((c) => `<option value="${c}" ${c === fx.character ? "selected" : ""}>${(charOf(c) || {}).name || c} (use LoRA)</option>`).join("")}
         </select></div>
+        <div class="row"><span>LoRA</span><select id="fLora" title="Optional: an item, place or style LoRA (put its trigger word in Describe)"><option value="">none</option>
+          ${(S.loraList || []).concat(fx.lora && !(S.loraList || []).includes(fx.lora) ? [fx.lora] : []).map((f) => `<option value="${esc(f)}" ${fx.lora === f ? "selected" : ""}>${esc(f.replace(/\.safetensors$/, ""))}</option>`).join("")}</select></div>
+        ${fx.lora ? `<div class="row"><span>LoRA strength</span><input id="fLoraW" class="num" inputmode="decimal" value="${fx.loraW ?? 0.8}"></div>` : ""}
         <div class="row"><span>Strength</span><span><input type="range" id="fDen" min="0.3" max="1" step="0.05" value="${fx.denoise}">
           <b id="fDenV">${fx.denoise}</b></span></div>
         <div class="btns"><button class="primary" id="fGo" ${l.fixJob ? "disabled" : ""}>${l.fixJob ? "Working..." : "Inpaint"}</button>
@@ -1631,6 +2154,13 @@
       $("fDen").oninput = (e) => { fx.denoise = +e.target.value; $("fDenV").textContent = fx.denoise; };
       $("fClear").onclick = () => { clearMask(l); draw(); };
       $("fGo").onclick = () => inpaintPanel(l);
+      if (!S.loraList) areaLoras();
+      $("fLora").onchange = (e) => { fx.lora = e.target.value || undefined; if (!fx.lora) delete fx.loraW; renderProps(); save(); };
+      if ($("fLoraW")) $("fLoraW").onchange = (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) fx.loraW = Math.max(-2, Math.min(2, v)); e.target.value = fx.loraW ?? 0.8; save(); };
+      document.querySelectorAll("#props .fShape").forEach((b) => (b.onclick = () => {
+        const D = S.areaDraw, on = D && D.panel && D.lid === l.id && D.tool === b.dataset.t;
+        S.areaLasso = null; S.areaDraw = on ? null : { lid: l.id, tool: b.dataset.t, panel: true }; renderProps(); draw();
+      }));
       wireFx(l);
       wireBwFields("lb", () => (l.bw = { ...BW_DEF, ...(l.bw || (curPanel() || {}).bw || {}) }), () => save());
       $("lbGo").onclick = () => { const src = l.bwOf ? S.layers.find((x) => x.id === l.bwOf) : l;
@@ -1641,8 +2171,8 @@
     if (l.type === "plate") {
       const F = S.scale.floor, ed = !!S.floorEdit;
       const P = curPanel(), cr = P && P.crop, he = !!S.hzEdit, ce = !!S.cropEdit;
-      $("props").innerHTML = `<div class="kv">Location <b>${S.loc.id}</b><br>View <b>${S.loc.view}</b>, lighting <b>${S.loc.lighting}</b>
-        <br>The plate is never altered; characters are placed on top.</div>
+      $("props").innerHTML = `${emptyPanelHtml()}${S.scale.empty_panel ? "" : `<div class="kv">Location <b>${S.loc.id}</b><br>View <b>${S.loc.view}</b>, lighting <b>${S.loc.lighting}</b>
+        <br>The plate is never altered; characters are placed on top.</div>`}
         <h3 style="margin-top:12px">Framing (this panel)</h3>
         <div class="seg cn-shots">${SHOTS.map(([id, label]) => `<button data-shot="${id}" class="${(cr ? cr.shot : "full") === id ? "active" : ""}">${label}</button>`).join("")}</div>
         <div class="row" style="margin-top:6px"><span>Aspect</span><select id="crAspect">${ASPECTS.map(([id, label]) => `<option value="${id}" ${(cr ? cr.aspect : "plate") === id ? "selected" : ""}>${label}</option>`).join("")}</select></div>
@@ -1735,6 +2265,7 @@
         <p class="note">Found in the picture (furniture, doors, plants...) and placed in depth. A character standing behind an
           object is hidden by it, on the canvas and in Make Panel. With Objects on, click one on the canvas to pick it.
           Untick an object so it hides nobody.</p>`;
+      bindEmptyPanel();
       $("flEdit").onclick = () => {
         if (ed) { S.floorEdit = null; saveFloor(); }
         else { S.floorEdit = { pts: (F || [[S.scale.width * 0.1, S.scale.height * 0.98], [S.scale.width * 0.9, S.scale.height * 0.98],
@@ -2043,7 +2574,15 @@
   }
   // ---------- objects (OneFormer labels + depth map): overlay, click to pick, people hidden behind nearer objects.
   // The map has per pixel R,G = distance (cm), B = object number, A = object; fz = the floor's distance per row.
-  const objOn = () => !!(S.objects && !S.objects.busy && S.objects.key === wallKey() && S.objects.px);
+  function objOn() {
+    if (!(S.objects && !S.objects.busy && S.objects.key === wallKey())) return false;
+    const k = S.mode === "page" ? S.objects.areaKey : (areaOcc() || {}).key || "";
+    if ((S.objects.areaKey || "") !== k && !S.objReload) {   // the painted copy changed: its objects come and go with it
+      S.objReload = true; S.objects.areaKey = k;
+      setTimeout(() => loadObjects(false, false).finally(() => (S.objReload = false)), 0);
+    }
+    return !!S.objects.px;
+  }
   async function loadObjects(redo, find) {
     if (!S.loc) return;
     if (!S.poseGroups) api("/comic/api/pose_list").then((L) => { S.poseGroups = Object.fromEntries(L.map((p) => [p.id, p.group])); }).catch(() => {});
@@ -2061,12 +2600,19 @@
       const r = await fetch(`/comic/api/location/${S.loc.id}/objects?${q}`).then((x) => x.json());
       if (r.error) throw new Error(r.error);
       if (wallKey() !== key) return;
-      const W = S.scale.width, H = S.scale.height;
-      const o = { key, reason: r.reason || "", list: r.objects.map((x) => ({ ...x, poly: x.poly.map(([a, b]) => [a * W, b * H]) })),
+      const W = S.scale.width, H = S.scale.height, ao = areaOcc();
+      const toPx = (x) => ({ ...x, poly: x.poly.map(([a, b]) => [a * W, b * H]) });
+      const o = { key, reason: r.reason || "", list: r.objects.map(toPx), areaKey: ao ? ao.key : "",
         fz: r.floor_z, margin: r.margin_cm || 30, occ: new Map() };
-      if (r.map_url) {
+      if (ao) {                                  // prompt areas: + the added things, with the painted copy's own map
+        const hid = new Set(o.list.filter((x) => x.hidden).map((x) => x.id));
+        o.list = o.list.concat(ao.objects.map((x) => toPx({ ...x, hidden: hid.has(x.id) })));
+        o.fz = o.fz || ao.floor_z; o.margin = ao.margin || o.margin; o.reason = "";
+      }
+      const mapUrl = ao ? CSQueue.view(ao.map) : r.map_url;
+      if (mapUrl) {
         const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i);
-          i.onerror = () => rej(new Error("the object map did not load")); i.src = r.map_url; });
+          i.onerror = () => rej(new Error("the object map did not load")); i.src = mapUrl; });
         const c = document.createElement("canvas"); c.width = W; c.height = H;
         const g = c.getContext("2d", { willReadFrequently: true }); g.imageSmoothingEnabled = false; g.drawImage(img, 0, 0, W, H);
         o.px = g.getImageData(0, 0, W, H).data;
@@ -2074,7 +2620,7 @@
       if (wallKey() !== key) return;
       S.objects = o;
       if (find) status(r.reason ? "Objects: " + r.reason : `${o.list.length} object${o.list.length === 1 ? "" : "s"} found.`);
-    } catch (e) { S.objects = { key, list: [], reason: e.message }; if (find) status("Objects failed: " + e.message); }
+    } catch (e) { S.objects = { key, list: [], reason: e.message, areaKey: (areaOcc() || {}).key || "" }; if (find) status("Objects failed: " + e.message); }
     renderProps(); draw();
   }
   function objLimit(y) {                       // distance (cm) an object must be nearer than to cover feet at row y
@@ -2090,14 +2636,14 @@
   function occluder(zl, skip) {                // the plate's pixels of the switched-on objects nearer than zl (10 cm steps)
     const o = S.objects, b = Math.floor(zl / 10) * 10, hs = new Set(o.list.filter((x) => x.hidden).map((x) => x.n));
     if (skip) hs.add(skip);                    // a sitter's own seat never covers them
-    const key = `${b}|${[...hs].join(",")}|${S.plate.src}`;
+    const pl = plateImg(), key = `${b}|${[...hs].join(",")}|${pl.src}`;
     let c = o.occ.get(key);
     if (c) return c;
     const W = S.scale.width, H = S.scale.height;
-    if (o.plateSrc !== S.plate.src) {
+    if (o.plateSrc !== pl.src) {
       const t = document.createElement("canvas"); t.width = W; t.height = H;
-      const g = t.getContext("2d", { willReadFrequently: true }); g.drawImage(S.plate, 0, 0, W, H);
-      o.platePx = g.getImageData(0, 0, W, H).data; o.plateSrc = S.plate.src;
+      const g = t.getContext("2d", { willReadFrequently: true }); g.drawImage(pl, 0, 0, W, H);
+      o.platePx = g.getImageData(0, 0, W, H).data; o.plateSrc = pl.src;
     }
     c = document.createElement("canvas"); c.width = W; c.height = H;
     const g = c.getContext("2d"), id = g.createImageData(W, H), d = id.data, m = o.px, p = o.platePx;
@@ -2291,7 +2837,7 @@
     if (S.mode === "page" && window.CSPages) window.CSPages.drawThumb(mg, k);
     else {
       mg.fillStyle = "#333"; mg.fillRect(0, 0, w, h);
-      if (S.plate) mg.drawImage(S.plate, 0, 0, w, h);
+      if (S.plate) mg.drawImage(plateImg(), 0, 0, w, h);
       for (const l of orderedLayers()) {
         if (!shown(l) || l.type === "plate" || l.type === "blank") continue;
         if (l.type === "panel") { if (l.img) { const pr = panelRect(l); mg.drawImage(l.img, pr.x * k, pr.y * k, pr.w * k, pr.h * k); } continue; }
@@ -2335,7 +2881,7 @@
     ctx.fillStyle = "#000"; ctx.fillRect(ox, oy, W, H);
     for (const l of orderedLayers()) {
       if (!shown(l)) continue;
-      if (l.type === "plate" && S.plate) ctx.drawImage(S.plate, ox, oy, W, H);
+      if (l.type === "plate" && S.plate) ctx.drawImage(plateImg(), ox, oy, W, H);
       const on = l.id === S.sel || S.multi.has(l.id) || (l.group && (l.group === S.sel || S.multi.has(l.group)));   // selected groups highlight their members
       if (l.type === "character" || l.type === "pair") { drawFigure(l, on); drawOccluders(l, figRects(l)); }
       if (l.type === "crowd") { drawCrowd(l, on, ox, oy, W, H); if (!(S.drag && S.drag.layer === l)) drawOccluders(l, figRects(l)); }
@@ -2345,6 +2891,7 @@
         if (l.mask && l.maskUsed) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(maskTint(l), px0, py0, pw, ph); ctx.restore(); }
       }
     }
+    drawAreas();
     ctx.strokeStyle = "#555"; ctx.lineWidth = 1; ctx.strokeRect(ox, oy, W, H);
     const FP = S.scale.floor;
     if (S.floorPaint) {                        // paint mode: the mask, tinted green
@@ -2930,7 +3477,9 @@ Cancel = render them first (Render all)`)) {
     $("makePanel").disabled = true;
     try {
       const crop = (curPanel() || {}).crop || null, comp = (curPanel() || {}).compose;
+      const ap = areaPlateParam();
       const im = await runRecipe("make_panel", { location: S.loc.id, view: S.loc.view, lighting: S.loc.lighting, layers, seed,
+        ...(ap ? { plate: ap } : {}),
         ...(crop ? { crop: { x: crop.x, y: crop.y, w: crop.w, h: crop.h } } : {}),
         ...((curPanel() || {}).bw && curPanel().bw.on ? { bw: curPanel().bw } : {}),
         hands: (curPanel() || {}).hands !== false,
@@ -2983,6 +3532,14 @@ Cancel = render them first (Render all)`)) {
     g.beginPath(); g.arc(px * k, py * k, r, 0, 7); g.fill();
     l.maskUsed = true; l._tint = null;
   }
+  function fillPanelPoly(l, pts) {             // Fix an area: a rectangle or shape drawn on the finished panel joins its mask
+    const m = ensureMask(l), g = m.getContext("2d"), pr = panelRect(l), k = m.width / pr.w;
+    g.globalCompositeOperation = "source-over"; g.fillStyle = "#fff"; g.beginPath();
+    pts.forEach(([x, y], i) => (i ? g.lineTo : g.moveTo).call(g, (x - pr.x) * k, (y - pr.y) * k));
+    g.closePath(); g.fill();
+    l.maskUsed = true; l._tint = null; renderProps(); draw();
+    status("Added to the area to fix: describe it and press Inpaint.");
+  }
   function maskPng(l) {                        // white = repaint, on black
     const c = document.createElement("canvas"); c.width = l.mask.width; c.height = l.mask.height;
     const g = c.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height); g.drawImage(l.mask, 0, 0);
@@ -3001,6 +3558,7 @@ Cancel = render them first (Render all)`)) {
         image: { subfolder: u.searchParams.get("subfolder").replace(/\\/g, "/"), filename: u.searchParams.get("filename") },
         mask_png: maskPng(l), prompt: fx.prompt, character: fx.character || null, outfit: ch ? ch.outfit : null,
         colors: ch ? ch.colors || "" : "", location: S.loc.id, denoise: fx.denoise, seed,
+        ...(fx.lora ? { loras: [{ file: fx.lora, weight: fx.loraW ?? 0.8 }] } : {}),
       }, (m) => { l.fixMsg = m; const el = $("fMsg"); if (el && S.sel === l.id) el.textContent = m; });
       const n = { id: uid++, type: "panel", name: `${l.name.replace(/ \(fix.*\)$/, "")} (fix ${new Date().toLocaleTimeString()})`,
         visible: true, locked: true, imgUrl: im.url, seed, nChars: l.nChars, w: l.w, h: l.h, parent: l.imgUrl,
@@ -3029,13 +3587,19 @@ Cancel = render them first (Render all)`)) {
     if (!wasPlace) S.palHidden = false;              // entering the Place tool always shows the list
     palApply();
     document.querySelectorAll(".tool[data-tool]").forEach((b) => b.classList.toggle("active", b.dataset.tool === (t === "crowd" ? "place" : t)));
+    if (t !== "area" && S.areaDraw && S.areaDraw.fromTool) { S.areaDraw = null; S.areaLasso = null; }
+    $("areaSubs").classList.toggle("hidden", t !== "area");
+    document.querySelectorAll("#areaSubs [data-sub]").forEach((b) => b.classList.toggle("active", b.dataset.sub === S.areaSub));
     if (S.bank) renderChars();
-    cv.style.cursor = t === "pan" ? "grab" : t === "place" || t === "crowd" ? "crosshair" : t === "brush" ? "none" : "default";
+    cv.style.cursor = t === "pan" ? "grab" : t === "place" || t === "crowd" || (t === "area" && S.areaSub !== "brush") ? "crosshair"
+      : t === "brush" || t === "area" ? "none" : "default";
     hint(t === "place" ? (S.pick ? `Click the floor to place ${charOf(S.pick).name}` : "Pick a character in the list first") :
       t === "pan" ? "Drag to pan" :
       t === "bubble" ? "Click on the page to add a speech bubble" :
       t === "crowd" ? "Drag an area on the floor where the background people stand" :
       t === "brush" ? "Paint the area to fix on the selected panel. Alt/E = erase, [ ] = size" :
+      t === "area" ? (S.areaSub === "rect" ? "Drag a rectangle: a new prompt area" : S.areaSub === "lasso" ? "Click points (click the first one, double-click or Enter to close) or trace an outline" :
+        "Paint a prompt area; Alt = erase, [ ] = size. Then describe it in the layer's properties") :
       S.mode === "page" ? "Click a frame or bubble to select it; drag inside a frame to move its image. Wheel = zoom, Space = pan" :
       "Drag characters along the floor; they resize with depth. Wheel = zoom, Space = pan");
   }
@@ -3066,6 +3630,8 @@ Cancel = render them first (Render all)`)) {
     const [px, py] = toPlate(sx, sy);
     if (S.tool === "pan" || S.spaceDown || e.button === 1) { S.drag = { pan: true, sx, sy, vx: S.view.x, vy: S.view.y }; return; }
     if (S.mode === "page" && window.CSPages) return window.CSPages.mousedown(e, px, py);
+    if (S.tool === "area" && S.mode !== "page" && e.button === 0) areaToolDown();
+    if (areaMouseDown(e, px, py)) { draw(); return; }
     if (S.hzEdit && S.scale.horizon_y != null && Math.abs(sy - toScreen(0, S.scale.horizon_y)[1]) < 9) {   // drag the horizon
       S.hzBase = { a: S.scale.a, c: S.scale.c }; S.drag = { hz: true }; return;
     }
@@ -3146,6 +3712,7 @@ Cancel = render them first (Render all)`)) {
     else if (d && d.floorPt !== undefined) S.floorEdit.pts[d.floorPt] = [Math.max(0, Math.min(S.scale.width, S.mouse[0])),
       Math.max(0, Math.min(S.scale.height, S.mouse[1]))];
     else if (d && d.crowdNew) { d.crowdNew.x1 = S.mouse[0]; d.crowdNew.y1 = S.mouse[1]; }
+    else if (d && d.area) areaMouseMove(d, S.mouse[0], S.mouse[1]);
     else if (d && d.hz) hzFit(S.scale.camera ? Math.max(-S.scale.height * 3, Math.min(S.scale.height * 3, S.mouse[1]))
       : Math.max(S.scale.height * 0.02, Math.min(S.scale.height * 0.85, S.mouse[1])));
     else if (d && d.crop) { d.crop.x = Math.round(Math.max(0, Math.min(S.scale.width - d.crop.w, S.mouse[0] - d.dx)));
@@ -3181,8 +3748,9 @@ Cancel = render them first (Render all)`)) {
     }
     draw();
   });
-  window.addEventListener("mouseup", () => {
+  window.addEventListener("mouseup", (e) => {
     if (S.drag && S.drag.page && S.mode === "page" && window.CSPages) { S.drag = null; return window.CSPages.mouseup(); }
+    if (S.drag && S.drag.area) { areaMouseUp(e); return; }
     if (S.drag && S.drag.crowdNew) { const c = S.drag.crowdNew; S.drag = null; newCrowd(c.x0, c.y0, c.x1, c.y1); setTool("move"); return; }
     if (S.drag && S.drag.crowd) { if (S.drag.layer.single) bakeMove(S.drag.layer); else crowdPreview(S.drag.layer); renderProps(); }
     if (S.drag && S.drag.hz) { const y = S.scale.horizon_y; S.drag = null; S.hzBase = null; saveHorizon(y); return; }
@@ -3198,10 +3766,12 @@ Cancel = render them first (Render all)`)) {
     zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
   cv.addEventListener("mouseleave", () => { S.mouse = null; draw(); });
-  cv.addEventListener("contextmenu", (e) => { if (S.floorEdit) e.preventDefault(); });
-  cv.addEventListener("dblclick", (e) => {                 // floor editing: add a point on the nearest edge
+  cv.addEventListener("contextmenu", (e) => { if (S.floorEdit || S.areaDraw || (S.layers.find((x) => x.id === S.sel) || {}).type === "blank") e.preventDefault(); });
+  cv.addEventListener("dblclick", (e) => {                 // floor editing / prompt areas: add a point on the nearest edge
+    const r = cv.getBoundingClientRect(), [px, py] = toPlate(e.clientX - r.left, e.clientY - r.top);
+    if (S.mode !== "page" && areaDblClick(px, py)) return;
     if (!S.floorEdit) return;
-    const r = cv.getBoundingClientRect(), [px, py] = toPlate(e.clientX - r.left, e.clientY - r.top), P = S.floorEdit.pts;
+    const P = S.floorEdit.pts;
     let best = 0, bd = Infinity;
     for (let i = 0; i < P.length; i++) {
       const [ax, ay] = P[i], [bx, by] = P[(i + 1) % P.length], vx = bx - ax, vy = by - ay;
@@ -3218,21 +3788,24 @@ Cancel = render them first (Render all)`)) {
     if (!S.project) return;                                             // empty workspace: nothing to edit
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if ((e.ctrlKey || e.metaKey) && (e.key === "y" || e.key === "Y")) { e.preventDefault(); redo(); return; }
+    if (S.areaLasso && e.key === "Enter") { finishLasso(); return; }
+    if ((S.areaLasso || S.areaDraw) && e.key === "Escape") { S.areaLasso = null; S.areaDraw = null; renderProps(); draw(); return; }
     if (e.code === "Space") { S.spaceDown = true; cv.style.cursor = "grab"; e.preventDefault(); }
     else if (e.key === "v" || e.key === "V") setTool("move");
     else if (e.key === "p" || e.key === "P") { S.palHidden = false; setTool("place"); }
     else if (e.key === "h" || e.key === "H") setTool("pan");
+    else if ((e.key === "a" || e.key === "A") && S.mode !== "page") setTool("area");
     else if ((e.key === "c" || e.key === "C") && S.mode !== "page") setTool("crowd");
     else if (e.key === "f" || e.key === "F") fit();
     else if (e.key === "m" || e.key === "M") toggleMinimap();
     else if (e.key === "l" || e.key === "L") togglePanelList();
     else if (e.key === "b" || e.key === "B") { S.erase = false; setTool("brush"); }
     else if (e.key === "e" || e.key === "E") { setTool("brush"); S.erase = !S.erase; hint(S.erase ? "Eraser" : "Brush"); draw(); }
-    else if (e.key === "[") { S.brush = Math.max(4, S.brush - 6); draw(); if ($("fBrush")) $("fBrush").value = S.brush; if ($("fpSize")) $("fpSize").value = S.brush; }
-    else if (e.key === "]") { S.brush = Math.min(S.floorPaint ? 300 : 200, S.brush + 6); draw(); if ($("fBrush")) $("fBrush").value = S.brush; if ($("fpSize")) $("fpSize").value = S.brush; }
+    else if (e.key === "[") { S.brush = Math.max(4, S.brush - 6); draw(); if ($("fBrush")) $("fBrush").value = S.brush; if ($("fpSize")) $("fpSize").value = S.brush; if ($("aBrush")) $("aBrush").value = S.brush; }
+    else if (e.key === "]") { S.brush = Math.min(S.floorPaint ? 300 : 200, S.brush + 6); draw(); if ($("fBrush")) $("fBrush").value = S.brush; if ($("fpSize")) $("fpSize").value = S.brush; if ($("aBrush")) $("aBrush").value = S.brush; }
     else if (e.key === "+" || e.key === "=") { const r = cv.getBoundingClientRect(); zoomAt(1.2, r.width / 2, r.height / 2); }
     else if (e.key === "-") { const r = cv.getBoundingClientRect(); zoomAt(1 / 1.2, r.width / 2, r.height / 2); }
-    else if (e.key === "Delete" || e.key === "Backspace") S.mode === "page" && window.CSPages ? window.CSPages.deleteSel() : deleteSel();
+    else if (e.key === "Delete" || e.key === "Backspace") S.mode === "page" && window.CSPages ? window.CSPages.deleteSel() : (deleteArea() || deleteSel());
     else if ((e.key === "t" || e.key === "T") && S.mode === "page") setTool("bubble");
     else if (e.key === "Escape") { S.pick = null; renderChars(); setTool("move"); }
   });
@@ -3244,6 +3817,8 @@ Cancel = render them first (Render all)`)) {
   });
   $("plToggle").onclick = () => togglePanelList();
   $("plAdd").onclick = () => (S.mode === "page" && window.CSPages ? window.CSPages.addPage() : addPanel(false));
+  $("plEmpty").onclick = () => addEmptyPanel();
+  document.querySelectorAll("#areaSubs [data-sub]").forEach((b) => (b.onclick = () => setAreaSub(b.dataset.sub)));
   $("fit").onclick = fit;
   $("makePanel").onclick = makePanel;
   $("renderAll").onclick = renderAll;
