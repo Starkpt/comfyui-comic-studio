@@ -134,7 +134,8 @@ class Bank:
             raise BankError(f"{cid} has no variant '{vname}'. Valid: {[k for k in vs if k != 'default']}")
         v = vs.get(vname, {}) if vname else {}
         outfits = c.get("outfits") or {}
-        oname = (fm or {}).get("outfit") or outfit or (v.get("outfits") or [None])[0]
+        # outfit "(none)": no bank outfit at all (the layer composes its own clothes, passed in extra)
+        oname = None if outfit == "(none)" else (fm or {}).get("outfit") or outfit or (v.get("outfits") or [None])[0]
         if oname and oname not in outfits:
             raise BankError(f"{cid} has no outfit '{oname}'. Valid: {list(outfits)}")
         o = dict(outfits.get(oname, {}) if oname else {})
@@ -151,7 +152,7 @@ class Bank:
         # respect the variant's allow-lists (e.g. no Bankai for the adult variant)
         if form and "forms" in v and form not in (v.get("forms") or []):
             raise BankError(f"{cid}/{vname} can't take form '{form}'. Allowed: {v.get('forms') or 'none'}")
-        if outfit and "outfits" in v and outfit not in (v.get("outfits") or []):
+        if outfit and outfit != "(none)" and "outfits" in v and outfit not in (v.get("outfits") or []):
             raise BankError(f"{cid}/{vname} doesn't use outfit '{outfit}'. Allowed: {v.get('outfits')} "
                             f"(add it to the variant's outfits list in character.yaml if intended)")
 

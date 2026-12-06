@@ -450,7 +450,8 @@ Select a character layer to see its **Properties**, in groups split by a line (c
 | Character, Height | the character, and their height in metres (from the bank; change it for a child, a giant…) |
 | Seed | the random seed; the dice gives a new one |
 | Version | earlier renders and edits of this layer (the last 12); pick one to switch back. **Pin** keeps a version for good (marked ★; pinned ones never drop out and survive deleting). **Delete this version** removes it from the list and shows the one before; **Delete the others** keeps only the shown version plus pinned ones. The pictures stay in output/. Pairs and crowds have the same row |
-| Outfit, Items | which of the character's outfits; their usual items, or none |
+| Outfit | **Base (from the character)**: one of the character's own outfits (Assets > Library > Outfits). **Composed**: pick the clothes for this layer only, see below |
+| Items | their usual items, or none |
 | Pose | the pose (dropdown), **Gallery…** (visual pose picker, chapter 9), **From picture…** (pose from any image) |
 | Face toward | none / left / right: turned versions of poses where available, plus "looking to the side" |
 | Against wall | shown when Walls are found: puts the feet on that wall's stand line (11.10); "-" = free |
@@ -460,6 +461,16 @@ Select a character layer to see its **Properties**, in groups split by a line (c
 | Auto scale | size from height + depth (on) or by hand (off) |
 | Extra tags | added to this character's prompt only (e.g. `smile, holding phone`) |
 
+- **Composed outfit** (Outfit → Composed): a list of pieces, one per line: **where it is worn** (Headgear, Face,
+  Neck, Torso, Hands & arms, Legs, Footwear), **the piece**, its **color** and a delete button. **+** under the last
+  piece adds another. The piece list holds your Library clothing / accessory assets first, then every clothing and
+  accessory option of the Create trees, grouped by kind (Hats, Eyewear, Pants and Bottomwear...). Color: type any
+  color name or pick a suggestion; empty = as described. The character keeps their face, hair and body; the pieces
+  replace their outfit in the render, in Make Panel's face and hand pass and in a **pair** made with this character.
+  A Library piece with a trained LoRA adds its trigger word and LoRA; pieces' own negatives (e.g. "coat hanger") go
+  into the negative prompt. The composition belongs to this layer only (not saved to the character); switching back
+  to Base keeps the picks for later. An empty composed outfit is not rendered: pick at least one piece. Base outfits use
+  their own colors (Assets > Library > Outfits); for other colors, compose the outfit.
 - **Flip** (mirror left / right): the arrows icon in the character's row of the Layers list, just before its
   **Render** button; it lights up while the layer is flipped.
 - **Render / Re-render** and **Delete** for the selected layer are in the **Finish** section at the bottom of the

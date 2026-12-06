@@ -51,12 +51,46 @@ ANGLES = {"above": ("from above", 0.65, 0.6), "above_steep": ("(from above:1.3),
           "below": ("from below", 0.65, 0.6), "below_steep": ("(from below:1.3), foreshortening", 0.45, 0.45)}
 
 
+def _composed(character, composed):
+    """A layer's composed outfit (BACKLOG 40): [{v, color}] -> {pos: "red hat, black vest, ...", neg, loras}."""
+    import library as lib
+    try:
+        gender = lib.gender_of(lib.get_asset("character", character))
+    except (KeyError, ValueError):
+        gender = "female"
+    return lib.composed_outfit([p for p in composed or [] if p.get("v")], gender)
+
+
+def _composed_tags(character, composed):
+    return _composed(character, composed)["pos"]
+
+
+def _chain_loras(G, node, loras, tag="cw"):
+    """Put LoraLoaders after G[node] (a node whose outputs 0, 1 are MODEL, CLIP): the original moves to <node>_<tag>0
+    and the last loader takes the id `node`, so everything that used `node` now gets the LoRAs too."""
+    if not loras:
+        return
+    G[f"{node}_{tag}0"] = G.pop(node)
+    src = f"{node}_{tag}0"
+    for i, l in enumerate(loras):
+        nid = node if i == len(loras) - 1 else f"{node}_{tag}{i + 1}"
+        w = float(l.get("weight", 0.8))
+        G[nid] = {"class_type": "LoraLoader", "inputs": {"model": [src, 0], "clip": [src, 1], "lora_name": l["file"],
+                                                         "strength_model": w, "strength_clip": w}}
+        src = nid
+
+
 def character_layer(character, outfit=None, colors="", pose="standing_front", face="none", seed=1, tags="",
-                    face_detail=True, items="(inventory)", prefix="comic_studio/layers/char", angle=""):
+                    face_detail=True, items="(inventory)", prefix="comic_studio/layers/char", angle="", composed=None):
     """One character, full body, plain background, in a library pose -> RGBA image (alpha = exact silhouette).
-    angle: "" | above | above_steep | below | below_steep (camera angle on this character, see ANGLES)."""
+    angle: "" | above | above_steep | below | below_steep (camera angle on this character, see ANGLES).
+    composed: [{v, color}] = an outfit composed on the layer instead of a bank outfit (library.wardrobe entries)."""
     b = Bank(BANK_ROOT)
     import yaml
+    cw = _composed(character, composed) if composed else None
+    if cw:
+        outfit, colors = "(none)", ""
+        tags = ", ".join(t for t in (cw["pos"], tags) if t)
     pose = _turned_pose(pose, face)
     pose_tags = (yaml.safe_load(open(os.path.join(BANK_ROOT, "poses", "single.yaml"), encoding="utf-8")) or {}).get(pose, "")
     look = "looking to the side" if face in ("left", "right") else ""
@@ -87,6 +121,11 @@ def character_layer(character, outfit=None, colors="", pose="standing_front", fa
               "scheduler": ["1", 6], "denoise": 1.0}},
         "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["2", 2]}},
     }
+    if cw and cw["neg"]:                          # the clothes' own negatives (e.g. "coat hanger")
+        G["7n"] = {"class_type": "StringConcatenate", "inputs": {"string_a": ["3", 1], "string_b": cw["neg"], "delimiter": ", "}}
+        G["7"]["inputs"]["text"] = ["7n", 0]
+    if cw:
+        _chain_loras(G, "4", cw["loras"])           # trained clothing LoRAs after the character's own
     img = ["10", 0]
     sides = b.character(character).get("sides") or []
     if face_detail:
@@ -238,6 +277,13 @@ def _detail_prompt(b, l):
     the layer was rendered with; when the layer's look comes from an instruction edit (new outfit...), the bank outfit's
     tags are left out so the detail pass does not paint the old clothes back around the face and hands."""
     sp = lambda t: [x.strip() for x in str(t or "").split(",") if x.strip()]
+    if l.get("composed"):                        # composed on the layer: no bank outfit, its own clothes
+        cw = _composed(l["character"], l["composed"])
+        a = b.assemble(l["character"], outfit="(none)", solo=True, quality=True,
+                       extra=", ".join(t for t in (cw["pos"], l.get("tags", "")) if t))
+        pos = sp(a["pos"])
+        atag = ANGLES.get(l.get("angle") or "", ("",))[0]
+        return ", ".join(pos + ([atag] if atag else [])), ", ".join(t for t in (a["neg"], cw["neg"]) if t)
     colors = dict(x.split("=", 1) for x in sp(l.get("colors")) if "=" in x)
     a = b.assemble(l["character"], outfit=l.get("outfit") or None, extra=l.get("tags", ""), solo=True, quality=True,
                    colors={k.strip(): v.strip() for k, v in colors.items()})
@@ -350,10 +396,11 @@ def make_panel(location, layers, view=None, lighting=None, seed=1, integrate_den
                 continue
             G.update({
                 k("ch"): {"class_type": "ComicCharacter", "inputs": {
-                    "character": l["character"], "variant": "(default)", "outfit": l.get("outfit") or "(default)",
+                    "character": l["character"], "variant": "(default)",
+                    "outfit": "(none)" if l.get("composed") else l.get("outfit") or "(default)",
                     "form": "(none)", "ref_image": "face", "solo": True, "quality_tags": True, "full_body": False,
                     "simple_background": False, "items": "(inventory)", "item_states": "", "extra_tags": l.get("tags", ""),
-                    "outfit_colors": l.get("colors", "")}},
+                    "outfit_colors": "" if l.get("composed") else l.get("colors", "")}},
                 k("lo"): {"class_type": "ComicApplyLoraStack", "inputs": {"model": ["ck", 0], "clip": ["ck", 1], "lora_stack": [k("ch"), 3]}},
                 k("cl"): {"class_type": "CLIPSetLastLayer", "inputs": {"clip": [k("lo"), 1], "stop_at_clip_layer": ["set", 7]}},
                 k("po"): {"class_type": "CLIPTextEncode", "inputs": {"clip": [k("cl"), 0], "text": _detail_prompt(b, l)[0]}},
@@ -368,6 +415,8 @@ def make_panel(location, layers, view=None, lighting=None, seed=1, integrate_den
                     "negative": [k("ne"), 0], "denoise": 0.4, "feather": 5, "noise_mask": True, "force_inpaint": True,
                     "wildcard": "", "cycle": 1}},
             })
+            if l.get("composed"):                        # trained clothing LoRAs of a composed outfit
+                _chain_loras(G, k("lo"), _composed(l["character"], l["composed"])["loras"])
             img = [k("dt"), 0]
         if hands:                                     # hands: same per-character idea, after all faces
             hp = [(i, side, l, j) for j, (i, side, l) in enumerate(passes) if not l.get("crowd")]
@@ -735,8 +784,11 @@ def pair_layer(pair, a, b, seed=1, prefix="comic_studio/layers/pair"):
     {character, outfit, colors}."""
     from creator import route_assets
     from regional import regional_pair_fast_graph
-    ta = (a["character"], a.get("outfit") or "(default)", a.get("colors") or "")
-    tb = (b["character"], b.get("outfit") or "(default)", b.get("colors") or "")
+    def person(p):                                     # (character, outfit, colors[, composed outfit])
+        if p.get("composed"):
+            return (p["character"], "(none)", "", _composed(p["character"], p["composed"]))
+        return (p["character"], p.get("outfit") or "(default)", p.get("colors") or "")
+    ta, tb = person(a), person(b)
     G = regional_pair_fast_graph(pair=pair, seed=int(seed), a=ta, b=tb,
                                  extra="simple background, white background, soft lighting, neutral lighting",
                                  prefix=prefix + "_raw")

@@ -1500,6 +1500,12 @@ async def studio_asset_unexport(request):
         return _err(e)
 
 
+@R.get("/comic/api/wardrobe")
+async def studio_wardrobe(request):
+    """What a Panel layer can compose an outfit from (BACKLOG 40): {torso, legs, feet, acc: [{v, label, group}]}."""
+    return web.json_response(_lib().wardrobe())
+
+
 @R.get("/comic/api/asset_importable")
 async def studio_asset_importable(request):
     """Hand-written Panel characters (bank/characters, not made in Assets) that have no Assets copy yet."""

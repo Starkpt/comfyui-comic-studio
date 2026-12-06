@@ -392,6 +392,79 @@ def assemble(a, depth=0):
             "loras": loras}
 
 
+# ------------------------------------------------------------------ composed outfits (Panel mode, BACKLOG 40)
+WARDROBE = [("head", "Headgear", ("head",)), ("face", "Face", ("face",)), ("neck", "Neck", ("neck",)),
+            ("torso", "Torso", ("torso", "full")), ("hands", "Hands & arms", ("hands",)), ("legs", "Legs", ("legs",)),
+            ("feet", "Footwear", ("feet",)), ("other", "Other", ("other",))]
+
+
+_WARD_SKIP = re.compile(r"action|interaction|anatomy|marking", re.I)     # tree groups that are not things to wear
+_WARD_TORSO = re.compile(r"sleeve", re.I)                               # "Sleeveless clothing" sits under hands
+
+
+def wardrobe():
+    """Everything a layer can compose an outfit from, per slot (head, face, neck, torso, hands, legs, feet, other):
+    Library clothing and accessory assets first, then the clothing / accessory options of the Create trees.
+    Entry: {v: "asset:<kind>/<id>" | "opt:<domain>/<id>", label, group}."""
+    out = {k: [] for k, _, _ in WARDROBE}
+    out["_slots"] = [[k, label] for k, label, _ in WARDROBE]
+    key = {s: k for k, _, ss in WARDROBE for s in ss}
+    for kind in ("clothing", "accessory"):
+        for a in list_assets(kind):
+            if a["id"].startswith("zz_"):
+                continue
+            try:
+                full = get_asset(kind, a["id"])
+            except KeyError:
+                continue
+            k = key.get(slot_of(full), "other")
+            out[k].append({"v": f"asset:{kind}/{a['id']}", "label": a["name"], "group": "Library"})
+    for dom in ("clothing", "accessories"):
+        def walk(ns, slot, group, depth):
+            for n in ns:
+                s = n.get("slot") or slot
+                g = group or (n.get("label") if n.get("slot") else None)
+                if n.get("tags") and s and not _WARD_SKIP.search(g or ""):
+                    k = "torso" if _WARD_TORSO.search(g or "") else key.get(s, "other")
+                    out[k].append({"v": f"opt:{dom}/{n['id']}", "label": n.get("label") or n["id"],
+                                                   "group": g or dom.title()})
+                walk(n.get("children") or [], s, g, depth + 1)
+        walk(tree(dom).get("nodes") or [], None, None, 0)
+    return out
+
+
+def composed_outfit(parts, gender="female"):
+    """Prompt for a composed outfit: parts [{v, color}] (see wardrobe()); a part's color goes on its main tag.
+    -> {pos, neg, loras}; a Library asset with a trained LoRA adds its trigger word + the LoRA (weight 0.8)."""
+    pos, neg, loras = [], [], []
+    for p in parts or []:
+        v, col = str(p.get("v") or ""), str(p.get("color") or "").strip()
+        src, _, rest = v.partition(":")
+        k, _, oid = rest.partition("/")
+        if src == "asset":
+            try:
+                wa = get_asset(k, oid)
+            except (KeyError, ValueError):
+                continue
+            if wa.get("lora"):
+                trig = wa.get("trigger") or oid
+                pos.append(f"{col} {trig}" if col else trig)
+                neg += _split(wa.get("extra_neg"))
+                loras.append({"file": wa["lora"], "weight": 0.8})
+                continue
+            sub = assemble(dict(wa, color=col or wa.get("color") or ""))
+            pos += _split(sub["pos"]); neg += _split(sub["neg"])
+        elif src == "opt" and k in ("clothing", "accessories"):
+            n = (index(k).get(oid) or (None,))[0]
+            if not n:
+                continue
+            tags = _split((n.get("tags_by_gender") or {}).get(gender, n.get("tags")))   # per gender, as in assemble()
+            if col and tags:
+                tags = [f"{col} {tags[0]}"] + tags[1:]
+            pos += tags; neg += _split(n.get("neg"))
+    return {"pos": ", ".join(merge_tags(pos)), "neg": ", ".join(merge_tags(neg)), "loras": loras}
+
+
 # ------------------------------------------------------------------ hand-off to the panel bank
 IDENTITY_DOMAINS = ("body", "face", "hair", "accessories")
 

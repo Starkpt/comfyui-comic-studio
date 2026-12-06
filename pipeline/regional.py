@@ -37,13 +37,15 @@ def regional_pair_graph(pair="hand_on_shoulder", seed=7, width=1152, height=896,
                    "strength": 1.0, "set_cond_area": "default", "mask": [k("rbg"), 0]}},
     }
     cond = [k("bgc"), 0]
-    for side, (cid, outfit, colors) in (("a", a), ("b", b)):
+    for side, t in (("a", a), ("b", b)):
+        cid, outfit, colors = t[:3]
+        cw = t[3] if len(t) > 3 else {}             # composed outfit (recipes._composed): its tags join the person's
         c = lambda n: k(f"{side}{n}")
         G.update({
             c("ch"): {"class_type": "ComicCharacter", "inputs": {
                 "character": cid, "variant": "(default)", "outfit": outfit, "form": "(none)", "ref_image": "face", "solo": False,
                 "quality_tags": False, "full_body": True, "simple_background": True, "items": "(inventory)", "item_states": "",
-                "extra_tags": P.get(f"tags_{side}", ""), "outfit_colors": colors}},
+                "extra_tags": ", ".join(x for x in (P.get(f"tags_{side}", ""), cw.get("pos", "")) if x), "outfit_colors": colors}},
             c("hk"): {"class_type": "ComicHooksFromStack", "inputs": {"lora_stack": [c("ch"), 3]}},
             c("hc"): {"class_type": "SetClipHooks", "inputs": {"clip": [k("3"), 0], "apply_to_conds": True, "schedule_clip": False,
                                                               "hooks": [c("hk"), 0]}},
@@ -92,6 +94,7 @@ def regional_pair_fast_graph(pair="hand_on_shoulder", seed=7, width=1152, height
     G[k("pm")] = {"class_type": "ComicPersonMasks", "inputs": {"image": [k("dec"), 0], "feather": 3, "grow": 2}}
     # step 2: identity pass per character. Order matters where regions overlap (an arm around someone): the person
     # repainted LAST wins there, so the toucher goes first and the touched person last (their face stays theirs).
+    pc = {"a": a[3] if len(a) > 3 else {}, "b": b[3] if len(b) > 3 else {}}     # composed outfits, if any
     for side in order:
         c = lambda n: k(f"i{side}{n}")
         reg = [k("pm"), 0 if side == "a" else 1]
@@ -103,7 +106,8 @@ def regional_pair_fast_graph(pair="hand_on_shoulder", seed=7, width=1152, height
             # quality tags out of the per-person prompts; without them this checkpoint renders washed-out colors)
             c("qt"): {"class_type": "StringConcatenate", "inputs": {"string_a": bank.project["prompt"]["quality_pos"],
                                                                    "string_b": [k(f"{side}ch"), 0], "delimiter": ", "}},
-            c("qn"): {"class_type": "StringConcatenate", "inputs": {"string_a": bank.project["prompt"]["quality_neg"],
+            c("qn"): {"class_type": "StringConcatenate", "inputs": {"string_a": ", ".join(x for x in (
+                bank.project["prompt"]["quality_neg"], (pc[side].get("neg") or "")) if x),
                                                                    "string_b": [k(f"{side}ch"), 1], "delimiter": ", "}},
             c("pos"): {"class_type": "CLIPTextEncode", "inputs": {"clip": [c("cl"), 0], "text": [c("qt"), 0]}},
             c("neg"): {"class_type": "CLIPTextEncode", "inputs": {"clip": [c("cl"), 0], "text": [c("qn"), 0]}},
@@ -119,6 +123,9 @@ def regional_pair_fast_graph(pair="hand_on_shoulder", seed=7, width=1152, height
             c("mix"): {"class_type": "ImageCompositeMasked", "inputs": {"destination": img, "source": [c("dec"), 0], "x": 0, "y": 0,
                        "resize_source": False, "mask": reg}},
         })
+        if pc[side].get("loras"):                    # trained clothing LoRAs of a composed outfit: identity pass only
+            from recipes import _chain_loras
+            _chain_loras(G, c("lo"), pc[side]["loras"])
         img = [c("mix"), 0]
     G[k("svf")] = {"class_type": "SaveImage", "inputs": {"images": img, "filename_prefix": prefix}}
     return G

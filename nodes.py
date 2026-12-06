@@ -76,7 +76,7 @@ class ComicCharacter:
             "required": {
                 "character": (chars,),
                 "variant": ([DEFAULT] + V,),
-                "outfit": ([DEFAULT] + O,),
+                "outfit": ([DEFAULT, NONE] + O, {"tooltip": "(none) = no outfit: describe the clothes in extra_tags (Comic Studio's composed outfits)"}),
                 "form": ([NONE] + F,),
                 "ref_image": (["face", "turnaround", "outfit", "form"], {"tooltip": "Which reference image to output"}),
                 "solo": ("BOOLEAN", {"default": True, "tooltip": "Add solo tags (turn off for multi-character panels)"}),

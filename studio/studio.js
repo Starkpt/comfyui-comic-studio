@@ -828,6 +828,52 @@
     ["Expression", ["smile happily", "laugh", "look angry", "look sad", "look surprised", "blush, embarrassed", "close the eyes"]],
     ["Pose", ["cross the arms", "put the hands on the hips", "wave with one hand", "point forward", "sit on the floor", "run", "turn to show the back"]],
     ["Outfit / item", ["change the outfit to ", "hold a ", "remove the ", "add a "]]];
+  // ---- composed outfits (BACKLOG 40): the layer picks its own clothes instead of one of the character's outfits
+  const COLOR_NAMES = ["white", "black", "gray", "red", "dark red", "burgundy", "pink", "orange", "yellow", "beige", "brown",
+    "green", "dark green", "olive", "teal", "light blue", "blue", "navy blue", "purple", "lavender", "gold", "silver"];
+  const TRASH = `<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>`;
+  const composedOn = (l) => l.outfitMode === "composed";
+  const composedParts = (l) => (l.composed || []).filter((p) => p.v).map((p) => ({ slot: p.slot, v: p.v, color: (p.color || "").trim() }));
+  async function loadWardrobe() {
+    if (S.wardrobe) return S.wardrobe;
+    const w = await api("/comic/api/wardrobe").catch(() => null); if (!w) return null;
+    S.wardrobe = w; S.wardOpts = {};
+    S.wardSlots = (w._slots || []).filter(([k]) => (w[k] || []).length);
+    for (const [k] of S.wardSlots) {               // option html per slot, built once (hundreds of entries)
+      const groups = [];
+      for (const e of w[k]) { let g = groups.find((x) => x.name === e.group); if (!g) groups.push(g = { name: e.group, items: [] }); g.items.push(e); }
+      S.wardOpts[k] = `<option value="">-</option>` + groups.map((g) => `<optgroup label="${esc(g.name)}">${g.items.map((e) =>
+        `<option value="${esc(e.v)}">${esc(e.label)}</option>`).join("")}</optgroup>`).join("");
+    }
+    return w;
+  }
+  const slotOfPart = (p) => S.wardOpts[p.slot] ? p.slot                // older entries: find the slot by the piece
+    : (S.wardSlots.find(([k]) => (S.wardrobe[k] || []).some((e) => e.v === p.v)) || ["torso"])[0];
+  function composedUi(l) {
+    if (!S.wardOpts) { loadWardrobe().then(() => S.sel === l.id && renderProps()); return `<p class="note">Loading clothes...</p>`; }
+    const parts = l.composed || (l.composed = []);
+    if (!parts.length) parts.push({ slot: "torso", v: "", color: "" });
+    parts.forEach((p) => (p.slot = slotOfPart(p)));
+    return parts.map((p, i) => `<div class="row cp-part">
+        <select class="cpS" data-i="${i}" title="Where it is worn">${S.wardSlots.map(([k, lb]) => `<option value="${k}" ${k === p.slot ? "selected" : ""}>${esc(lb)}</option>`).join("")}</select>
+        <span><select class="cpV" data-i="${i}">${S.wardOpts[p.slot]}</select>
+        <input class="cpCol" data-i="${i}" list="cpColors" value="${esc(p.color || "")}" placeholder="color" title="Color (any name; empty = as described)">
+        <button class="cpDel icon" data-i="${i}" title="Remove this piece">${TRASH}</button></span></div>`).join("")
+      + `<div class="row"><span></span><button class="cpAdd" title="Add another piece">+</button></div>`
+      + (composedParts(l).length ? "" : `<p class="note warn">Pick at least one piece (or switch back to Base): an empty outfit is not rendered.</p>`)
+      + `<datalist id="cpColors">${COLOR_NAMES.map((c) => `<option value="${c}">`).join("")}</datalist>`;
+  }
+  function wireComposedUi(l, upd) {
+    document.querySelectorAll("#props .cpS").forEach((el) => (el.onchange = upd((t) => { const p = l.composed[+t.dataset.i]; p.slot = t.value; p.v = ""; })));
+    document.querySelectorAll("#props .cpV").forEach((el) => { el.value = l.composed[+el.dataset.i].v || "";
+      el.onchange = upd((t) => (l.composed[+t.dataset.i].v = t.value)); });
+    document.querySelectorAll("#props .cpCol").forEach((el) => (el.onchange = upd((t) => (l.composed[+t.dataset.i].color = t.value.trim()))));
+    document.querySelectorAll("#props .cpDel").forEach((el) => (el.onclick = upd((t) => l.composed.splice(+t.closest("[data-i]").dataset.i, 1))));
+    document.querySelectorAll("#props .cpAdd").forEach((el) => (el.onclick = upd(() => {
+      const used = new Set(l.composed.map((p) => p.slot)), order = ["torso", "legs", "feet", "head", "face", "neck", "hands"];
+      const last = l.composed[l.composed.length - 1];
+      l.composed.push({ slot: order.find((k) => !used.has(k) && S.wardOpts[k]) || (last ? last.slot : "torso"), v: "", color: "" }); })));
+  }
   async function loadEditRefs() {             // Library pictures usable as image 2
     if (S.editRefs) return S.editRefs;
     const kinds = ["clothing", "accessory", "item", "creature", "character"];
@@ -1516,7 +1562,9 @@
         <button id="pDice" title="New seed">&#x1F3B2;</button></span></div>
       ${versionUi(l, (h) => h.spec.edit ? "edit: " + esc(h.spec.edit.slice(0, 40)) : `seed ${h.spec.seed}, ${h.spec.pose}`)}
       <hr class="psep">
-      <div class="row"><span>Outfit</span><select id="pOut">${outfits}</select></div>
+      <div class="row"><span>Outfit</span><select id="pOutMode"><option value="base">Base (from the character)</option>
+        <option value="composed" ${composedOn(l) ? "selected" : ""}>Composed</option></select></div>
+      ${composedOn(l) ? composedUi(l) : `<div class="row"><span>Base</span><select id="pOut">${outfits}</select></div>`}
       <div class="row"><span>Items</span><select id="pItems"><option value="(inventory)" ${l.items == null || l.items === "(inventory)" ? "selected" : ""}>
         their usual items</option><option value="" ${l.items === "" ? "selected" : ""}>none</option></select></div>
       ${""/* Colors field removed 2026-12-06 (a better color control is planned: BACKLOG 39); saved l.colors still render */}
@@ -1550,7 +1598,9 @@
     const upd = (f) => (e) => { f(e.target); renderProps(); renderLayers(); draw(); save(); };
     wirePairUi(l); wireEditUi(l);
     $("pH").onchange = upd((t) => (l.height_m = Math.max(0.3, +t.value || l.height_m)));
-    $("pOut").onchange = upd((t) => {                 // colors of slots the new outfit doesn't have would fail the render
+    $("pOutMode").onchange = upd((t) => { if (t.value === "composed") l.outfitMode = "composed"; else delete l.outfitMode; });
+    if (composedOn(l)) wireComposedUi(l, upd);
+    if ($("pOut")) $("pOut").onchange = upd((t) => {                 // colors of slots the new outfit doesn't have would fail the render
       l.outfit = t.value; const sl = (c.slots || {})[l.outfit] || {};
       if ((l.colors || "").split(",").some((x) => x.includes("=") && !(x.split("=")[0].trim() in sl))) l.colors = "";
       setTimeout(renderProps, 0);
@@ -1587,6 +1637,7 @@
       await loadLayerImage(l, h.imgUrl).catch((err) => (l.err = err.message));
       l.renderedSpec = h.spec; Object.assign(l, { outfit: h.spec.outfit, colors: h.spec.colors, pose: h.spec.pose,
         face: h.spec.face, seed: h.spec.seed, tags: h.spec.tags });
+      if (h.spec.composed) { l.outfitMode = "composed"; l.composed = h.spec.composed.map((p) => ({ ...p })); } else delete l.outfitMode;
       renderProps(); renderLayers(); draw(); save();
     });
   }
@@ -2195,7 +2246,8 @@
       makePair(l, other, $("prType").value);
     };
   }
-  const personOf = (x) => ({ layerId: x.id, charId: x.charId, name: x.name, outfit: x.outfit, colors: x.colors || "", height_m: x.height_m });
+  const personOf = (x) => ({ layerId: x.id, charId: x.charId, name: x.name, outfit: x.outfit, colors: x.colors || "", height_m: x.height_m,
+    ...(composedOn(x) && composedParts(x).length ? { composed: composedParts(x) } : {}) });
   function makePair(l1, l2, type) {
     const [A, B] = l1.x <= l2.x ? [l1, l2] : [l2, l1];
     const pr = { id: uid++, type: "pair", name: `${A.name} + ${B.name}`, pair: type, a: personOf(A), b: personOf(B),
@@ -2485,7 +2537,8 @@
       facing: l.facing, groups: l.groups, seed: l.seed }
     : l.type === "pair" ? { pair: l.pair, a: l.a, b: l.b, seed: l.seed }
     : { outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face, seed: l.seed, tags: l.tags || "",
-        items: l.items == null ? "(inventory)" : l.items, ...(angleOf(l) ? { angle: angleOf(l) } : {}), ...(l.cpose ? { cpose: l.cpose } : {}) };
+        items: l.items == null ? "(inventory)" : l.items, ...(angleOf(l) ? { angle: angleOf(l) } : {}), ...(l.cpose ? { cpose: l.cpose } : {}),
+        ...(composedOn(l) ? { composed: composedParts(l) } : {}) };
   const stale = (l) => { if (!l.renderedSpec) return false; const { edit, ...r } = l.renderedSpec; return JSON.stringify(specOf(l)) !== JSON.stringify(r); };
   const thumbOf = (l) => l.type === "plate" ? "#555" : l.type === "panel" ? `#333 url('${l.imgUrl}') center/cover` : l.imgUrl ? `#333 url('${l.imgUrl}') center/contain no-repeat` : l.type === "crowd" ? "#8a8f98" : colorOf(l.charId);
 
@@ -2523,7 +2576,10 @@
     });
   }
 
-  async function renderLayer(l, opt) {        // opt: { recipe: [name, body], edit: "instruction" } for an edit job
+  async function renderLayer(l, opt) {
+    if (l.type === "character" && !l.creature && composedOn(l) && !composedParts(l).length && !(opt && opt.recipe)) {
+      status(`${l.name}: the composed outfit is empty. Pick at least one piece, or switch the outfit back to Base.`); return;
+    }        // opt: { recipe: [name, body], edit: "instruction" } for an edit job
     if (l.job) return;
     const spec = specOf(l), oldBox = l.imgBox ? { ...l.imgBox } : null, oldH = l.img ? l.img.height : 0;
     l.err = null; l.job = { t0: Date.now(), msg: "building job..." }; renderProps(); renderLayers(); draw();
@@ -2531,10 +2587,11 @@
     try {
       const [rname, rbody] = opt && opt.recipe ? opt.recipe : l.type === "crowd" ? ["crowd_layer", crowdBody(l)]
         : l.type === "pair"
-        ? ["pair_layer", { pair: l.pair, a: l.a, b: l.b, seed: l.seed }]
+        ? ["pair_layer", { pair: l.pair, seed: l.seed, a: { ...l.a, character: l.a.charId }, b: { ...l.b, character: l.b.charId } }]
         : l.creature ? ["creature_layer", { creature: l.creature, seed: l.seed, tags: l.tags || "", angle: angleOf(l), pose: l.cpose || "" }]
         : ["character_layer", { character: l.charId, outfit: l.outfit, colors: l.colors || "", pose: l.pose, face: l.face,
-            seed: l.seed, tags: l.tags || "", items: l.items == null ? "(inventory)" : l.items, angle: angleOf(l) }];
+            seed: l.seed, tags: l.tags || "", items: l.items == null ? "(inventory)" : l.items, angle: angleOf(l),
+            ...(composedOn(l) ? { composed: composedParts(l) } : {}) }];
       const rr = await fetch(`/comic/api/recipe/${rname}`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(rbody) });
       const recipe = await rr.json();
@@ -2605,8 +2662,9 @@ Cancel = render them first (Render all)`)) {
       return { ...file, occlude: l.occlude !== false, ...(seatOf(l) ? { seat_n: seatOf(l).obj.n } : {}),
         x: l.x, y: l.y, h: charBox(l).h, flip: !!l.flip, lean: Math.round(leanOf(l) * 1000) / 1000, ...(l.creature ? { creature: l.creature } : { character: l.charId }),
         outfit: l.outfit, colors: l.colors || "", tags: l.tags || "", angle: angleOf(l), edited: !!(l.renderedSpec && l.renderedSpec.edit),
-        ...(l.type === "pair" ? { pair_chars: [{ character: l.a.charId, outfit: l.a.outfit, colors: l.a.colors || "", side: "left" },
-                                               { character: l.b.charId, outfit: l.b.outfit, colors: l.b.colors || "", side: "right" }] } : {}) };
+        ...(composedOn(l) && composedParts(l).length ? { composed: composedParts(l) } : {}),
+        ...(l.type === "pair" ? { pair_chars: [{ character: l.a.charId, outfit: l.a.outfit, colors: l.a.colors || "", side: "left", ...(l.a.composed ? { composed: l.a.composed } : {}) },
+                                               { character: l.b.charId, outfit: l.b.outfit, colors: l.b.colors || "", side: "right", ...(l.b.composed ? { composed: l.b.composed } : {}) }] } : {}) };
     });
     const seed = Math.floor(Math.random() * 1e9);
     $("makePanel").disabled = true;
